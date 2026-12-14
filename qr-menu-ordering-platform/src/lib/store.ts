@@ -1,18 +1,42 @@
 import { create } from "zustand";
 
 export interface CartItem {
+  id?: string;
   name: string;
   price: number;
   quantity: number;
 }
 
-export type OrderType = "dine_in" | "delivery" | "takeaway";
+export type OrderType = "dine_in" | "delivery" | "take_away";
+export type PaymentMethod = "Cash" | "UPI" | "Card";
 export type ViewType = "menu" | "checkout" | "confirmation";
+
+export interface ConfirmedOrderSummary {
+  orderNumber: string;
+  dailyOrderNumber: string;
+  orderType: OrderType;
+  orderStatus: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  grandTotal: number;
+  subtotal: number;
+  tax: number;
+  deliveryCharges: number;
+  discount: number;
+  sheetsSyncStatus: string;
+}
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `ord-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+}
 
 interface OrderState {
   // ── Cart ──────────────────────────────────────────────
   items: CartItem[];
-  addItem: (name: string, price: number) => void;
+  addItem: (name: string, price: number, id?: string) => void;
   removeItem: (name: string) => void;
   setQuantity: (name: string, quantity: number) => void;
   clearCart: () => void;
@@ -36,10 +60,16 @@ interface OrderState {
   setContactNumber: (val: string) => void;
   specialInstructions: string;
   setSpecialInstructions: (val: string) => void;
+  paymentMethod: PaymentMethod;
+  setPaymentMethod: (val: PaymentMethod) => void;
+  idempotencyKey: string;
+  regenerateIdempotencyKey: () => void;
 
   // ── Result ────────────────────────────────────────────
   orderId: string | null;
   setOrderId: (id: string) => void;
+  confirmedOrder: ConfirmedOrderSummary | null;
+  setConfirmedOrder: (summary: ConfirmedOrderSummary | null) => void;
   webhookError: boolean;
   setWebhookError: (val: boolean) => void;
 
@@ -54,7 +84,7 @@ interface OrderState {
 export const useOrderStore = create<OrderState>((set) => ({
   // Cart
   items: [],
-  addItem: (name, price) =>
+  addItem: (name, price, id) =>
     set((state) => {
       const existing = state.items.find((i) => i.name === name);
       if (existing) {
@@ -64,7 +94,7 @@ export const useOrderStore = create<OrderState>((set) => ({
           ),
         };
       }
-      return { items: [...state.items, { name, price, quantity: 1 }] };
+      return { items: [...state.items, { id, name, price, quantity: 1 }] };
     }),
   removeItem: (name) =>
     set((state) => ({
@@ -81,7 +111,7 @@ export const useOrderStore = create<OrderState>((set) => ({
         ),
       };
     }),
-  clearCart: () => set({ items: [] }),
+  clearCart: () => set({ items: [], idempotencyKey: makeIdempotencyKey() }),
 
   // Navigation
   currentView: "menu",
@@ -102,10 +132,16 @@ export const useOrderStore = create<OrderState>((set) => ({
   setContactNumber: (val) => set({ contactNumber: val }),
   specialInstructions: "",
   setSpecialInstructions: (val) => set({ specialInstructions: val }),
+  paymentMethod: "Cash",
+  setPaymentMethod: (val) => set({ paymentMethod: val }),
+  idempotencyKey: makeIdempotencyKey(),
+  regenerateIdempotencyKey: () => set({ idempotencyKey: makeIdempotencyKey() }),
 
   // Result
   orderId: null,
   setOrderId: (id) => set({ orderId: id }),
+  confirmedOrder: null,
+  setConfirmedOrder: (summary) => set({ confirmedOrder: summary }),
   webhookError: false,
   setWebhookError: (val) => set({ webhookError: val }),
 
@@ -125,7 +161,10 @@ export const useOrderStore = create<OrderState>((set) => ({
       deliveryPincode: "",
       contactNumber: "",
       specialInstructions: "",
+      paymentMethod: "Cash",
+      idempotencyKey: makeIdempotencyKey(),
       orderId: null,
+      confirmedOrder: null,
       webhookError: false,
       cartSheetOpen: false,
     }),

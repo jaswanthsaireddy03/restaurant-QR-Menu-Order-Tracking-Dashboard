@@ -1,0 +1,56 @@
+name = "qreats-orders-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-14"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[vars]
+ENVIRONMENT = "development"
+GOOGLE_SPREADSHEET_ID = "1RM_7PK-xi2e6BNEkrv4YpuwUpFySvs_agJwWR12vFwg"
+ALLOWED_ORIGINS = "http://localhost:81,http://localhost:3000,http://localhost:3001,http://127.0.0.1:81,http://127.0.0.1:3000"
+TAX_RATE_PERCENT = "0"
+DELIVERY_CHARGE_AMOUNT = "0"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "qreats-orders-db"
+database_id = "4e9da394-05d5-44cf-b5b7-509fd2c6b46f"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "ORDERS_HUB"
+class_name = "OrdersHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OrdersHub"]
+
+[triggers]
+crons = ["*/2 * * * *"]
+
+[env.production]
+vars = { ENVIRONMENT = "production", GOOGLE_SPREADSHEET_ID = "1RM_7PK-xi2e6BNEkrv4YpuwUpFySvs_agJwWR12vFwg", ALLOWED_ORIGINS = "https://qreats-menu.pages.dev,https://qreats-dashboard.pages.dev,https://deepdevine.space-z.ai,https://qrdashboard.space-z.ai", TAX_RATE_PERCENT = "0", DELIVERY_CHARGE_AMOUNT = "0" }
+
+[env.production.observability]
+enabled = true
+
+[env.production.observability.traces]
+enabled = true
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "qreats-orders-db"
+database_id = "4e9da394-05d5-44cf-b5b7-509fd2c6b46f"
+migrations_dir = "migrations"
+
+[[env.production.durable_objects.bindings]]
+name = "ORDERS_HUB"
+class_name = "OrdersHub"
+
+[env.production.triggers]
+crons = ["*/2 * * * *"]

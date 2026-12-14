@@ -1,27 +1,51 @@
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useEffect } from "react";
 import { toast } from "sonner";
-import { useOrderPolling } from "@/hooks/use-order-polling";
-import { useBackgroundNotifier } from "@/hooks/use-background-notifier";
-import { useOrderStore } from "@/hooks/use-order-store";
+import { useLiveOrders } from "@/hooks/use-live-orders";
 import { OrderCard } from "@/components/dashboard/order-card";
+import { CompletedOrdersView } from "@/components/dashboard/completed-orders-view";
 import { ConnectionBanner } from "@/components/dashboard/connection-banner";
 import { CalendarAnalytics } from "@/components/dashboard/calendar-analytics";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  clearDashboardToken,
+  dashboardFetch,
+  getDashboardToken,
+  setDashboardToken,
+} from "@/lib/api";
+import {
+  computeNavCounts,
+  computeScopedCounters,
+  filterOrdersForTab,
+  getTabScopedOrders,
+} from "@/lib/order-filters";
 import {
   Flame,
   UtensilsCrossed,
   Truck,
   Clock,
-  LayoutGrid,
-  Info,
-  CheckCircle2,
   CalendarDays,
   Package,
+  Search,
+  Volume2,
+  VolumeX,
+  Sun,
+  Moon,
+  RefreshCw,
+  LogOut,
+  Lock,
+  Wifi,
+  Radio,
+  ArrowUpDown,
+  CheckCircle2,
 } from "lucide-react";
-import type { SheetName, OrderType } from "@/types/order";
-import type { NewOrderEvent } from "@/hooks/use-background-notifier";
+import type {
+  Order,
+  OrderStatus,
+  OrderType,
+  PaymentStatus,
+} from "@/types/order";
 
 type TabKey = "Delivery" | "Dine_in" | "Take_away" | "Completed" | "Analytics";
 
@@ -29,442 +53,490 @@ interface TabDef {
   key: TabKey;
   label: string;
   icon: typeof Truck;
-  color: string;
+  orderType?: OrderType;
   activeColor: string;
-  /** Which sheet to poll and which order type to show */
-  sheet: SheetName;
-  filterType?: OrderType;
 }
 
 const TABS: TabDef[] = [
-  { key: "Delivery", label: "Delivery", icon: Truck, color: "text-chili/70", activeColor: "text-chili", sheet: "Delivery", filterType: "delivery" },
-  { key: "Dine_in", label: "Dine-in", icon: UtensilsCrossed, color: "text-gold/70", activeColor: "text-gold", sheet: "Dine_in" },
-  { key: "Take_away", label: "Take Away", icon: Package, color: "text-takeaway/70", activeColor: "text-takeaway", sheet: "Delivery", filterType: "take_away" },
-  { key: "Completed", label: "Completed", icon: CheckCircle2, color: "text-emerald-500/70", activeColor: "text-emerald-400", sheet: "Delivery" },
-  { key: "Analytics", label: "Analytics", icon: CalendarDays, color: "text-blue-400/70", activeColor: "text-blue-400", sheet: "Delivery" },
+  {
+    key: "Delivery",
+    label: "Delivery",
+    icon: Truck,
+    orderType: "delivery",
+    activeColor: "text-chili",
+  },
+  {
+    key: "Dine_in",
+    label: "Dine In",
+    icon: UtensilsCrossed,
+    orderType: "dine_in",
+    activeColor: "text-gold",
+  },
+  {
+    key: "Take_away",
+    label: "Take Away",
+    icon: Package,
+    orderType: "take_away",
+    activeColor: "text-takeaway",
+  },
+  {
+    key: "Completed",
+    label: "Completed",
+    icon: CheckCircle2,
+    activeColor: "text-emerald-400",
+  },
+  {
+    key: "Analytics",
+    label: "Analytics",
+    icon: CalendarDays,
+    activeColor: "text-blue-400",
+  },
 ];
 
-function getTodayStr(): string {
-  return new Date().toISOString().split("T")[0];
+function playNotificationChime() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.45);
+  } catch {
+    // Ignore autoplay restriction errors
+  }
 }
 
 export default function DashboardPage() {
+  const [authenticated, setAuthenticated] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [loginEmail, setLoginEmail] = useState("admin@chillilounge.com");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
+
   const [activeTab, setActiveTab] = useState<TabKey>("Delivery");
-  const [completedFilter, setCompletedFilter] = useState<"all" | "delivery" | "dine_in" | "take_away">("all");
+  const [completedInitialType, setCompletedInitialType] = useState<"all" | OrderType>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("active");
+  const [dateFilter, setDateFilter] = useState<string>("");
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [darkMode, setDarkMode] = useState(true);
 
-  // Determine which sheet to poll based on active tab
-  const activeTabDef = TABS.find((t) => t.key === activeTab);
-  const pollSheet: SheetName = activeTabDef?.sheet ?? "Delivery";
-  const filterType: OrderType | undefined = activeTabDef?.filterType;
+  useEffect(() => {
+    const html = document.documentElement;
+    if (darkMode) html.classList.add("dark");
+    else html.classList.remove("dark");
+  }, [darkMode]);
 
-  const {
-    orders,
-    isLoading,
-    error,
-    lastPollTime,
-  } = useOrderPolling({ sheet: pollSheet });
-
-  const {
-    store,
-    upsertOrders,
-    completeOrder,
-    completedIds,
-    getCompletedOrdersByDate,
-    getOrdersByDate,
-    getOrdersInRange,
-    dateSummary,
-    getOrderTime,
-  } = useOrderStore();
-
-  // Today's date string for filtering completed orders
-  const todayStr = useMemo(() => getTodayStr(), []);
-
-  // Tab count badges — count active orders by type from the store
-  const tabCounts = useMemo(() => {
-    let delivery = 0;
-    let dineIn = 0;
-    let takeAway = 0;
-    for (const s of Object.values(store)) {
-      if (s.completedAt) continue;
-      if (s.order.type === "take_away") {
-        takeAway++;
-      } else if (s.order.type === "dine_in" || s.sheet === "Dine_in") {
-        dineIn++;
-      } else {
-        delivery++;
+  useEffect(() => {
+    async function verify() {
+      const token = getDashboardToken();
+      if (!token) {
+        setAuthenticated(false);
+        setCheckingAuth(false);
+        return;
+      }
+      try {
+        const res = await dashboardFetch("/api/admin/me");
+        if (res.ok) {
+          setAuthenticated(true);
+        } else {
+          clearDashboardToken();
+          setAuthenticated(false);
+        }
+      } catch {
+        // Keep token if transient network error, let polling handle retry
+        setAuthenticated(true);
+      } finally {
+        setCheckingAuth(false);
       }
     }
-    return { delivery, dineIn, takeAway };
-  }, [store]);
-
-  // Filter live orders: exclude completed + filter by type + deduplicate by id
-  const liveOrders = useMemo(() => {
-    const seen = new Set<string>();
-    return orders
-      .filter((o) => {
-        if (completedIds.has(o.id)) return false;
-        if (filterType && o.type !== filterType) return false;
-        if (seen.has(o.id)) return false;
-        seen.add(o.id);
-        return true;
-      })
-      .sort((a, b) => b.rowIndex - a.rowIndex);
-  }, [orders, completedIds, filterType]);
-
-  // Completed orders for TODAY only
-  const completedOrders = useMemo(() => {
-    const sheetMap: Record<string, SheetName | undefined> = {
-      all: undefined,
-      delivery: "Delivery",
-      dine_in: "Dine_in",
-      take_away: "Delivery",
-    };
-    const sheet = sheetMap[completedFilter];
-    const result = getCompletedOrdersByDate(todayStr, sheet);
-    // If filter is take_away, further filter by type since sheet is "Delivery"
-    if (completedFilter === "take_away") {
-      return result.filter((s) => s.order.type === "take_away");
-    }
-    // If filter is delivery, exclude take_away orders from Delivery sheet
-    if (completedFilter === "delivery") {
-      return result.filter((s) => s.order.type !== "take_away");
-    }
-    return result;
-  }, [completedFilter, todayStr, getCompletedOrdersByDate]);
-
-  // Completed sub-filter counts for today
-  const completedFilterCounts = useMemo(() => {
-    const all = getCompletedOrdersByDate(todayStr);
-    return {
-      all: all.length,
-      delivery: all.filter((s) => s.sheet === "Delivery" && s.order.type !== "take_away").length,
-      dine_in: all.filter((s) => s.sheet === "Dine_in").length,
-      take_away: all.filter((s) => s.order.type === "take_away").length,
-    };
-  }, [todayStr, getCompletedOrdersByDate]);
-
-  const handleComplete = useCallback(
-    (orderId: string) => {
-      completeOrder(orderId);
-      toast.success("Order completed!", { duration: 2000 });
-    },
-    [completeOrder]
-  );
+    verify();
+  }, []);
 
   const handleNewOrder = useCallback(
-    (event: NewOrderEvent) => {
-      const { order, sheet } = event;
-      let sheetLabel: string;
-      let toastColor: string;
-      let Icon: typeof Truck;
-
-      if (order.type === "take_away") {
-        sheetLabel = "Take Away";
-        toastColor = "#AB47BC";
-        Icon = Package;
-      } else if (sheet === "Dine_in" || order.type === "dine_in") {
-        sheetLabel = "Dine-in";
-        toastColor = "#F9A825";
-        Icon = UtensilsCrossed;
-      } else {
-        sheetLabel = "Delivery";
-        toastColor = "#E53935";
-        Icon = Truck;
+    (order: Order) => {
+      if (soundEnabled) {
+        playNotificationChime();
       }
+      const label =
+        order.orderType === "take_away"
+          ? "Take Away"
+          : order.orderType === "dine_in"
+            ? "Dine In"
+            : "Delivery";
 
-      const orderLabel = order.orderNumber ? `#${order.orderNumber}` : "New order";
-      const description = order.tableNumber
-        ? `${order.customerName} — Table ${order.tableNumber}`
-        : order.customerName;
-
-      toast(`${sheetLabel} — ${orderLabel}`, {
-        description: `${description} | ₹${order.totalAmount.toLocaleString("en-IN")}`,
-        icon: (
-          <div className="flex items-center justify-center w-8 h-8 rounded-lg shrink-0" style={{ backgroundColor: `${toastColor}20` }}>
-            <Icon className="w-4 h-4" style={{ color: toastColor }} />
-          </div>
-        ),
+      toast(`${label} — #${order.dailyOrderNumber} (${order.orderNumber})`, {
+        description: `${order.customerName}${order.tableNumber ? ` (Table ${order.tableNumber})` : ""} | ₹${order.totalAmount.toLocaleString("en-IN")}`,
         action: {
           label: "View",
           onClick: () => {
-            if (order.type === "take_away") setActiveTab("Take_away");
-            else if (sheet === "Dine_in" || order.type === "dine_in") setActiveTab("Dine_in");
+            if (order.orderType === "take_away") setActiveTab("Take_away");
+            else if (order.orderType === "dine_in") setActiveTab("Dine_in");
             else setActiveTab("Delivery");
           },
         },
         duration: 6000,
       });
     },
-    []
+    [soundEnabled]
   );
 
-  useBackgroundNotifier({ onNewOrder: handleNewOrder, upsertOrders });
+  const {
+    orders,
+    counts,
+    isLoading,
+    error,
+    connectionMode,
+    lastSyncTime,
+    authExpired,
+    refresh,
+    updateOrderStatus,
+    resyncOrder,
+  } = useLiveOrders({
+    authenticated,
+    onNewOrder: handleNewOrder,
+  });
 
-  // Render the active tab content
-  const renderContent = () => {
-    // ===== ANALYTICS TAB =====
-    if (activeTab === "Analytics") {
-      return (
-        <CalendarAnalytics
-          dateSummary={dateSummary}
-          getOrdersByDate={getOrdersByDate}
-          getOrdersInRange={getOrdersInRange}
-        />
-      );
+  useEffect(() => {
+    if (authExpired) {
+      clearDashboardToken();
+      setAuthenticated(false);
     }
+  }, [authExpired]);
 
-    // ===== COMPLETED TAB =====
-    if (activeTab === "Completed") {
-      const COMPLETED_FILTERS: { key: typeof completedFilter; label: string; icon: typeof Truck; iconColor?: string }[] = [
-        { key: "all", label: "All", icon: LayoutGrid },
-        { key: "delivery", label: "Delivery", icon: Truck, iconColor: "text-chili" },
-        { key: "dine_in", label: "Dine-in", icon: UtensilsCrossed, iconColor: "text-gold" },
-        { key: "take_away", label: "Take Away", icon: Package, iconColor: "text-takeaway" },
-      ];
-
-      return (
-        <>
-          {/* Sub-filter for completed */}
-          <div className="flex items-center gap-2 mb-6 overflow-x-auto pb-1">
-            {COMPLETED_FILTERS.map((f) => {
-              const Icon = f.icon;
-              return (
-                <button
-                  key={f.key}
-                  onClick={() => setCompletedFilter(f.key)}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 shrink-0 cursor-pointer border ${
-                    completedFilter === f.key
-                      ? "bg-cream/10 text-cream border-cream/15"
-                      : "text-cream-muted hover:text-cream/80 border-transparent"
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 ${f.iconColor || ""}`} />
-                  <span>{f.label}</span>
-                  <span className="text-xs text-cream-muted">
-                    ({completedFilterCounts[f.key]})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {completedOrders.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-              {completedOrders.map((stored) => (
-                <OrderCard
-                  key={stored.order.id}
-                  order={stored.order}
-                  isCompletedView
-                  completedAt={stored.completedAt}
-                  orderTime={new Date(stored.firstSeenAt).toLocaleTimeString("en-IN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hour12: false,
-                  })}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="flex flex-col items-center justify-center py-20 text-center">
-              <div className="w-14 h-14 rounded-2xl bg-charcoal-lighter flex items-center justify-center mb-5">
-                <CheckCircle2 className="w-7 h-7 text-cream-muted" />
-              </div>
-              <h3 className="text-lg font-semibold text-cream mb-1.5">No completed orders today</h3>
-              <p className="text-sm text-cream-muted max-w-sm">
-                Mark orders as done using the &quot;Done&quot; button on active orders.
-              </p>
-            </div>
-          )}
-        </>
-      );
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    setLoggingIn(true);
+    try {
+      const res = await dashboardFetch("/api/admin/login", {
+        method: "POST",
+        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        setLoginError(data.error || "Invalid credentials");
+      } else {
+        setDashboardToken(data.token);
+        setAuthenticated(true);
+      }
+    } catch {
+      setLoginError("Could not reach Cloudflare Worker API");
+    } finally {
+      setLoggingIn(false);
     }
-
-    // ===== DELIVERY / DINE-IN / TAKE AWAY TABS =====
-    const typeLabel = filterType === "take_away" ? "take away" : filterType === "delivery" ? "delivery" : "dine-in";
-    const TypeIcon = filterType === "take_away" ? Package : filterType === "delivery" ? Truck : UtensilsCrossed;
-    const typeColor = filterType === "take_away" ? "text-takeaway" : filterType === "delivery" ? "text-chili" : "text-gold";
-    const borderColor = filterType === "take_away" ? "border-takeaway/10" : filterType === "delivery" ? "border-chili/10" : "border-gold/10";
-    const typeValueColor = filterType === "take_away" ? "text-takeaway" : filterType === "delivery" ? "text-chili" : "text-gold";
-
-    return (
-      <>
-        {/* Stats bar — 2 cards */}
-        <div className="grid grid-cols-2 gap-3 sm:gap-4 mb-6 sm:mb-8">
-          <div className="rounded-xl bg-charcoal-light border border-cream/5 p-4 sm:p-5">
-            <div className="flex items-center gap-2 mb-2">
-              <LayoutGrid className="w-4 h-4 text-cream-muted" />
-              <span className="text-xs font-medium uppercase tracking-wider text-cream-muted">Pending</span>
-            </div>
-            <span className="text-2xl sm:text-3xl font-extrabold text-cream">{liveOrders.length}</span>
-          </div>
-          <div className={`rounded-xl bg-charcoal-light border ${borderColor} p-4 sm:p-5`}>
-            <div className="flex items-center gap-2 mb-2">
-              <TypeIcon className={`w-4 h-4 ${typeColor}`} />
-              <span className={`text-xs font-medium uppercase tracking-wider ${typeColor}/80`}>
-                {typeLabel.charAt(0).toUpperCase() + typeLabel.slice(1)}
-              </span>
-            </div>
-            <span className={`text-2xl sm:text-3xl font-extrabold ${typeValueColor}`}>
-              {liveOrders.length}
-            </span>
-          </div>
-        </div>
-
-        {/* Loading */}
-        {isLoading && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="rounded-xl border-l-4 border-l-charcoal-lighter bg-charcoal-light p-5">
-                <div className="flex items-start justify-between mb-4">
-                  <Skeleton className="h-8 w-24 bg-charcoal-lighter" />
-                  <Skeleton className="h-6 w-20 rounded-full bg-charcoal-lighter" />
-                </div>
-                <Skeleton className="h-4 w-32 mb-2 bg-charcoal-lighter" />
-                <Skeleton className="h-4 w-28 mb-4 bg-charcoal-lighter" />
-                <div className="border-t border-cream/5 pt-3 space-y-2">
-                  <Skeleton className="h-4 w-full bg-charcoal-lighter" />
-                  <Skeleton className="h-4 w-4/5 bg-charcoal-lighter" />
-                </div>
-                <div className="border-t border-cream/5 pt-3 mt-4 flex justify-end">
-                  <Skeleton className="h-7 w-24 bg-charcoal-lighter" />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Orders grid */}
-        {!isLoading && (
-          <>
-            {liveOrders.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-                {liveOrders.map((order) => (
-                  <OrderCard
-                    key={order.id}
-                    order={order}
-                    showCompleteButton
-                    onComplete={handleComplete}
-                    orderTime={getOrderTime(order.id)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center py-20 text-center">
-                <div className="w-14 h-14 rounded-2xl bg-charcoal-lighter flex items-center justify-center mb-5">
-                  <TypeIcon className="w-7 h-7 text-cream-muted" />
-                </div>
-                <h3 className="text-lg font-semibold text-cream mb-1.5">
-                  No pending {typeLabel} orders
-                </h3>
-                <p className="text-sm text-cream-muted max-w-sm">
-                  All orders are up to date!
-                </p>
-              </div>
-            )}
-          </>
-        )}
-      </>
-    );
   };
 
-  // Tab count mapping — active tab uses liveOrders for accuracy, others use store
-  function getTabCount(tab: TabDef): number | null {
-    const isActive = activeTab === tab.key;
-    switch (tab.key) {
-      case "Delivery":
-        return isActive ? liveOrders.length : tabCounts.delivery;
-      case "Dine_in":
-        return isActive ? liveOrders.length : tabCounts.dineIn;
-      case "Take_away":
-        return isActive ? liveOrders.length : tabCounts.takeAway;
-      case "Completed":
-        return completedFilterCounts.all;
-      default: return null;
+  const handleLogout = async () => {
+    await dashboardFetch("/api/admin/logout", { method: "POST" }).catch(() => {});
+    clearDashboardToken();
+    setAuthenticated(false);
+  };
+
+  const handleStatusChange = useCallback(
+    async (
+      orderId: string,
+      status: OrderStatus,
+      paymentStatus?: PaymentStatus
+    ) => {
+      const target = orders.find((o) => o.id === orderId);
+      const res = await updateOrderStatus(orderId, status, paymentStatus);
+      if (res.ok) {
+        if (status === "Completed") {
+          toast.success(
+            res.alreadyCompleted
+              ? `Order #${target?.dailyOrderNumber || ""} was already completed`
+              : `Order #${target?.dailyOrderNumber || ""} marked Completed`
+          );
+        } else {
+          toast.success(`Order updated to ${status}`);
+        }
+      } else {
+        toast.error(res.error || "Failed to update order status");
+      }
+    },
+    [orders, updateOrderStatus]
+  );
+
+  const handleResync = useCallback(
+    async (orderId: string) => {
+      const res = await resyncOrder(orderId);
+      if (res.ok) {
+        toast.success("Synced to Google Sheets");
+      } else {
+        toast.error(res.error || "Google Sheets sync failed");
+      }
+    },
+    [resyncOrder]
+  );
+
+  const activeTabDef = TABS.find((t) => t.key === activeTab);
+
+  // Date-scoped top navigation counts (Delivery, Dine In, Take Away active + Completed)
+  const navCounts = useMemo(
+    () => computeNavCounts(orders, dateFilter),
+    [orders, dateFilter]
+  );
+
+  // Scoped orders for current tab + selected date (Delivery / Dine In / Take Away)
+  const tabScopedOrders = useMemo(
+    () => getTabScopedOrders(orders, activeTabDef?.orderType, dateFilter),
+    [orders, activeTabDef?.orderType, dateFilter]
+  );
+
+  // Dynamic counters: strictly scoped to the currently selected order type tab & date
+  const scopedCounters = useMemo(() => {
+    const source =
+      activeTab === "Analytics" || activeTab === "Completed"
+        ? getTabScopedOrders(orders, undefined, dateFilter)
+        : tabScopedOrders;
+    return computeScopedCounters(source);
+  }, [activeTab, orders, tabScopedOrders, dateFilter]);
+
+  const filteredOrders = useMemo(
+    () =>
+      filterOrdersForTab(tabScopedOrders, {
+        statusFilter,
+        dateFilter,
+        searchQuery,
+        sortOrder,
+      }),
+    [tabScopedOrders, statusFilter, dateFilter, searchQuery, sortOrder]
+  );
+
+  const handleTabSelect = useCallback((key: TabKey) => {
+    setActiveTab(key);
+    setStatusFilter("active");
+    if (key === "Completed") {
+      setCompletedInitialType("all");
     }
+  }, []);
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-charcoal">
+        <RefreshCw className="w-6 h-6 text-gold animate-spin" />
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-charcoal px-4">
+        <div className="w-full max-w-sm rounded-2xl bg-charcoal-light border border-cream/10 p-6 shadow-xl">
+          <div className="flex flex-col items-center mb-6 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-chili/15 border border-chili/30 flex items-center justify-center mb-3">
+              <Flame className="w-7 h-7 text-chili" />
+            </div>
+            <h1 className="text-xl font-bold text-cream">Dine Devine Staff Login</h1>
+            <p className="text-xs text-cream-muted mt-1">
+              Sign in to access live kitchen &amp; delivery orders
+            </p>
+          </div>
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <label className="text-xs font-semibold text-cream-muted block mb-1.5">
+                Staff / Admin Email
+              </label>
+              <input
+                type="email"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                required
+                className="w-full h-10 rounded-lg bg-charcoal border border-cream/15 px-3 text-sm text-cream focus:outline-none focus:border-gold"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-cream-muted block mb-1.5">
+                Password
+              </label>
+              <input
+                type="password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Enter password"
+                required
+                className="w-full h-10 rounded-lg bg-charcoal border border-cream/15 px-3 text-sm text-cream focus:outline-none focus:border-gold"
+              />
+            </div>
+            {loginError && (
+              <p className="text-xs text-chili bg-chili/10 border border-chili/30 rounded-lg px-3 py-2">
+                {loginError}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={loggingIn}
+              className="w-full h-11 rounded-xl bg-chili hover:bg-chili/90 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Lock className="w-4 h-4" />
+              {loggingIn ? "Signing in..." : "Sign In"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-charcoal">
+    <div className="min-h-screen flex flex-col bg-charcoal transition-colors">
       <ConnectionBanner message={error} />
 
       {/* Header */}
-      <header className="sticky top-0 z-30 bg-charcoal/90 backdrop-blur-md border-b border-cream/5">
+      <header className="sticky top-0 z-30 bg-charcoal/95 backdrop-blur-md border-b border-cream/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16 sm:h-20">
+          <div className="flex items-center justify-between h-16 sm:h-20 gap-3">
             <div className="flex items-center gap-3">
-              <div className="flex items-center justify-center w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-chili/20 border border-chili/30">
-                <Flame className="w-5 h-5 sm:w-6 sm:h-6 text-chili" />
+              <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-chili/20 border border-chili/30">
+                <Flame className="w-5 h-5 text-chili" />
               </div>
               <div>
-                <h1 className="text-lg sm:text-xl font-bold text-cream leading-tight tracking-tight">
+                <h1 className="text-lg sm:text-xl font-bold text-cream leading-tight">
                   Dine Devine
                 </h1>
-                <p className="text-xs text-cream-muted hidden sm:block">Live Orders Dashboard</p>
+                <p className="text-xs text-cream-muted hidden sm:block">
+                  Live Orders Tracking Dashboard
+                </p>
               </div>
             </div>
-            <div className="flex items-center gap-3 sm:gap-4">
-              {lastPollTime && activeTab !== "Analytics" && activeTab !== "Completed" && (
-                <div className="hidden md:flex items-center gap-1.5 text-xs text-cream-muted">
+
+            <div className="flex items-center gap-2 sm:gap-3">
+              {lastSyncTime && (
+                <div className="hidden lg:flex items-center gap-1.5 text-xs text-cream-muted">
                   <Clock className="w-3.5 h-3.5" />
                   <span>
-                    Updated{" "}
-                    {lastPollTime.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}
+                    {lastSyncTime.toLocaleTimeString("en-IN", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                      hour12: false,
+                    })}
                   </span>
                 </div>
               )}
-              {activeTab !== "Analytics" && activeTab !== "Completed" && (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse-dot" />
-                  <span className="text-xs font-semibold text-emerald-400 uppercase tracking-wider">Live</span>
-                </div>
-              )}
+
+              {/* WebSocket / Polling status pill */}
+              <div
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11px] font-semibold uppercase tracking-wider ${
+                  connectionMode === "websocket"
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                    : "bg-amber-500/10 border-amber-500/30 text-amber-400"
+                }`}
+              >
+                {connectionMode === "websocket" ? (
+                  <>
+                    <Wifi className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Live WS</span>
+                  </>
+                ) : (
+                  <>
+                    <Radio className="w-3.5 h-3.5 animate-pulse" />
+                    <span className="hidden sm:inline">Polling</span>
+                  </>
+                )}
+              </div>
+
+              {/* Sound toggle */}
+              <button
+                type="button"
+                onClick={() => setSoundEnabled((v) => !v)}
+                title={soundEnabled ? "Mute new-order chime" : "Enable new-order chime"}
+                className="p-2 rounded-lg bg-charcoal-light border border-cream/10 text-cream-muted hover:text-cream cursor-pointer"
+              >
+                {soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-gold" />
+                ) : (
+                  <VolumeX className="w-4 h-4" />
+                )}
+              </button>
+
+              {/* Theme toggle */}
+              <button
+                type="button"
+                onClick={() => setDarkMode((v) => !v)}
+                title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                className="p-2 rounded-lg bg-charcoal-light border border-cream/10 text-cream-muted hover:text-cream cursor-pointer"
+              >
+                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+
+              {/* Manual Refresh */}
+              <button
+                type="button"
+                onClick={() => refresh()}
+                title="Refresh orders"
+                className="p-2 rounded-lg bg-charcoal-light border border-cream/10 text-cream-muted hover:text-cream cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+
+              {/* Logout */}
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Sign out"
+                className="p-2 rounded-lg bg-charcoal-light border border-cream/10 text-cream-muted hover:text-chili cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
           </div>
         </div>
       </header>
 
-      {/* Main content */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-        {/* Tab switch */}
-        <div className="flex items-center justify-center mb-6 sm:mb-8 overflow-x-auto pb-1">
-          <div className="inline-flex items-center bg-charcoal-light rounded-xl p-1 border border-cream/5">
+      {/* Main Content */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {/* Order Type Tabs */}
+        <div className="flex items-center justify-center mb-6 overflow-x-auto pb-1">
+          <div className="inline-flex items-center bg-charcoal-light rounded-xl p-1 border border-cream/10">
             {TABS.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.key;
-              const count = getTabCount(tab);
-
-              const activeBadge =
-                tab.key === "Delivery" ? "bg-chili text-chili-foreground" :
-                tab.key === "Dine_in" ? "bg-gold text-gold-foreground" :
-                tab.key === "Take_away" ? "bg-takeaway text-takeaway-foreground" :
-                "bg-emerald-500 text-white";
-              const zeroBadge =
-                tab.key === "Delivery" ? "bg-chili/20 text-chili" :
-                tab.key === "Dine_in" ? "bg-gold/20 text-gold" :
-                tab.key === "Take_away" ? "bg-takeaway/20 text-takeaway" :
-                "bg-emerald-500/20 text-emerald-400";
+              const badgeCount = tab.orderType
+                ? navCounts.activeByType[tab.orderType]
+                : tab.key === "Completed"
+                  ? navCounts.completed
+                  : null;
 
               return (
                 <button
                   key={tab.key}
-                  onClick={() => setActiveTab(tab.key)}
-                  className={`
-                    relative flex items-center gap-1.5 sm:gap-2 px-3 sm:px-5 py-2.5 sm:py-3 rounded-lg text-xs sm:text-sm font-bold
-                    transition-all duration-200 cursor-pointer
-                    ${isActive
-                      ? "bg-charcoal-lighter text-cream shadow-lg border border-cream/10"
-                      : "text-cream-muted hover:text-cream/70 border border-transparent"
-                    }
-                  `}
+                  onClick={() => handleTabSelect(tab.key)}
+                  className={`flex items-center gap-2 px-3 sm:px-5 py-2.5 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                    isActive
+                      ? "bg-charcoal-lighter text-cream shadow border border-cream/10"
+                      : "text-cream-muted hover:text-cream"
+                  }`}
                 >
-                  <Icon className={`w-4 h-4 ${isActive ? tab.activeColor : tab.color}`} />
+                  <Icon className={`w-4 h-4 ${isActive ? tab.activeColor : ""}`} />
                   <span className="whitespace-nowrap">{tab.label}</span>
-                  {count !== null && (
+                  {badgeCount !== null && (
                     <span
-                      suppressHydrationWarning
-                      className={`inline-flex items-center justify-center h-5 px-1.5 rounded-full text-[10px] sm:text-xs font-extrabold leading-none transition-all duration-200 ${count > 0 ? `${activeBadge} min-w-[20px]` : zeroBadge}`}
+                      className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-extrabold ${
+                        tab.key === "Completed"
+                          ? badgeCount > 0
+                            ? "bg-emerald-600 text-white"
+                            : "bg-charcoal text-cream-muted"
+                          : badgeCount > 0
+                            ? "bg-chili text-white"
+                            : "bg-charcoal text-cream-muted"
+                      }`}
                     >
-                      {count}
+                      {badgeCount}
                     </span>
                   )}
                 </button>
@@ -473,24 +545,165 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {renderContent()}
-      </main>
+        {activeTab === "Analytics" ? (
+          <CalendarAnalytics orders={orders} />
+        ) : activeTab === "Completed" ? (
+          <CompletedOrdersView
+            key={completedInitialType}
+            orders={orders}
+            onResync={handleResync}
+            initialTypeFilter={completedInitialType}
+            dateFilter={dateFilter}
+            onDateFilterChange={setDateFilter}
+          />
+        ) : (
+          <>
+            {/* Status Counters — Out for Delivery shown ONLY on Delivery tab */}
+            <div
+              className={`grid grid-cols-2 sm:grid-cols-3 ${
+                activeTab === "Delivery" ? "lg:grid-cols-6" : "lg:grid-cols-5"
+              } gap-2.5 sm:gap-3 mb-6`}
+            >
+              {(
+                [
+                  { label: "New Orders", status: "New", count: scopedCounters.New, accent: "text-chili border-chili/25" },
+                  { label: "Preparing", status: "Preparing", count: scopedCounters.Preparing, accent: "text-gold border-gold/25" },
+                  { label: "Ready", status: "Ready", count: scopedCounters.Ready, accent: "text-emerald-400 border-emerald-500/25" },
+                  ...(activeTab === "Delivery"
+                    ? [
+                        {
+                          label: "Out for Delivery",
+                          status: "Out for Delivery",
+                          count: scopedCounters["Out for Delivery"],
+                          accent: "text-orange-400 border-orange-500/25",
+                        } as const,
+                      ]
+                    : []),
+                  { label: "Completed", status: "Completed", count: scopedCounters.Completed, accent: "text-emerald-300 border-emerald-500/20" },
+                  { label: "Cancelled", status: "Cancelled", count: scopedCounters.Cancelled, accent: "text-red-400 border-red-500/20" },
+                ] as const
+              ).map((c) => {
+                const selected = statusFilter === c.status;
+                return (
+                  <button
+                    key={c.status}
+                    type="button"
+                    onClick={() => {
+                      if (c.status === "Completed") {
+                        setCompletedInitialType(activeTabDef?.orderType ?? "all");
+                        setActiveTab("Completed");
+                      } else {
+                        setStatusFilter(selected ? "active" : c.status);
+                      }
+                    }}
+                    className={`text-left rounded-xl bg-charcoal-light border p-3.5 transition-all cursor-pointer ${
+                      selected ? "ring-2 ring-gold" : c.accent
+                    }`}
+                  >
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block">
+                      {c.label}
+                    </span>
+                    <span className={`text-2xl font-extrabold mt-1 block ${c.accent.split(" ")[0]}`}>
+                      {c.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-      {/* Footer */}
-      <footer className="mt-auto border-t border-cream/5 bg-charcoal/80 backdrop-blur-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-cream-muted">
-            <div className="flex items-center gap-2">
-              <Flame className="w-3.5 h-3.5 text-chili" />
-              <span>Dine Devine — Live Orders Dashboard</span>
+            {/* Search + Status + Date + Sort Toolbar */}
+            <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3 mb-6">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-cream-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by Order # (001), Order ID, Customer Name, Phone or Table..."
+                  className="w-full h-10 pl-9 pr-3 rounded-xl bg-charcoal-light border border-cream/10 text-sm text-cream placeholder:text-cream-muted/60 focus:outline-none focus:border-gold"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Filter by status"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="h-10 rounded-xl bg-charcoal-light border border-cream/10 px-3 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+                >
+                  <option value="active">Active Orders</option>
+                  <option value="New">New</option>
+                  <option value="Accepted">Accepted</option>
+                  <option value="Preparing">Preparing</option>
+                  <option value="Ready">Ready</option>
+                  {activeTab === "Delivery" && (
+                    <option value="Out for Delivery">Out for Delivery</option>
+                  )}
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+
+                <input
+                  type="date"
+                  aria-label="Filter by date"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value)}
+                  className="h-10 rounded-xl bg-charcoal-light border border-cream/10 px-3 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+                />
+                {dateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setDateFilter("")}
+                    className="h-10 px-2.5 rounded-xl bg-charcoal-light border border-cream/10 text-xs text-cream-muted hover:text-cream cursor-pointer"
+                  >
+                    Clear Date
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSortOrder((s) => (s === "newest" ? "oldest" : "newest"))
+                  }
+                  className="h-10 px-3 rounded-xl bg-charcoal-light border border-cream/10 text-xs font-semibold text-cream inline-flex items-center gap-1.5 cursor-pointer hover:border-cream/25"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5 text-gold" />
+                  {sortOrder === "newest" ? "Newest First" : "Oldest First"}
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Info className="w-3 h-3" />
-              <span>Read-only display. Reads from published Google Sheets (Delivery & Dine_in tabs).</span>
-            </div>
-          </div>
-        </div>
-      </footer>
+
+            {/* Loading / Orders Grid */}
+            {isLoading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <Skeleton key={i} className="h-64 rounded-xl bg-charcoal-light" />
+                ))}
+              </div>
+            ) : filteredOrders.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                {filteredOrders.map((order) => (
+                  <OrderCard
+                    key={order.id}
+                    order={order}
+                    onStatusChange={handleStatusChange}
+                    onResync={handleResync}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center py-20 text-center rounded-2xl bg-charcoal-light/40 border border-cream/5">
+                <Flame className="w-8 h-8 text-cream-muted mb-3" />
+                <h3 className="text-base font-semibold text-cream">
+                  No matching {activeTabDef?.label} orders
+                </h3>
+                <p className="text-xs text-cream-muted mt-1 max-w-sm">
+                  New orders will appear here automatically via real-time WebSocket updates.
+                </p>
+              </div>
+            )}
+          </>
+        )}
+      </main>
     </div>
   );
 }

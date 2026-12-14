@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
+import { apiFetch } from "@/lib/api";
 import {
   Dialog,
   DialogContent,
@@ -95,7 +96,7 @@ export function MenuManager({ categories, onDataChange }: MenuManagerProps) {
   const fetchItems = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/admin/menu-items");
+      const res = await apiFetch("/api/admin/menu-items", {}, true);
       if (res.ok) {
         const data = await res.json();
         setItems(data);
@@ -166,11 +167,14 @@ export function MenuManager({ categories, onDataChange }: MenuManagerProps) {
         : "/api/admin/menu-items";
       const method = editingItem ? "PUT" : "POST";
 
-      const res = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const res = await apiFetch(
+        url,
+        {
+          method,
+          body: JSON.stringify(body),
+        },
+        true
+      );
 
       if (res.ok) {
         toast.success(editingItem ? `"${form.name.trim()}" updated` : `"${form.name.trim()}" added to menu`);
@@ -190,9 +194,11 @@ export function MenuManager({ categories, onDataChange }: MenuManagerProps) {
   const handleDelete = async (id: string) => {
     setDeletingId(id);
     try {
-      const res = await fetch(`/api/admin/menu-items/${id}`, {
-        method: "DELETE",
-      });
+      const res = await apiFetch(
+        `/api/admin/menu-items/${id}`,
+        { method: "DELETE" },
+        true
+      );
       if (res.ok) {
         toast.success(`"${items.find(i => i.id === id)?.name}" deleted`);
         await fetchItems();
@@ -210,11 +216,14 @@ export function MenuManager({ categories, onDataChange }: MenuManagerProps) {
   const handleToggleAvailable = async (item: MenuItem) => {
     setTogglingId(item.id);
     try {
-      const res = await fetch(`/api/admin/menu-items/${item.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ available: !item.available }),
-      });
+      const res = await apiFetch(
+        `/api/admin/menu-items/${item.id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ available: !item.available }),
+        },
+        true
+      );
       if (res.ok) {
         setItems((prev) =>
           prev.map((i) =>

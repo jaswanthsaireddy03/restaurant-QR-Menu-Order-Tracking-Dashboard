@@ -1,7 +1,12 @@
 "use client";
 
-import { SessionProvider } from "next-auth/react";
+import { Toaster as SonnerToaster } from "sonner";
 
 export function Providers({ children }: { children: React.ReactNode }) {
-  return <SessionProvider>{children}</SessionProvider>;
+  return (
+    <>
+      {children}
+      <SonnerToaster position="top-right" richColors closeButton />
+    </>
+  );
 }

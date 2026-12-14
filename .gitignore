@@ -3,6 +3,8 @@ node_modules/
 out/
 *.db
 .env
-.env.local
+.env.*
+!**/.env.example
+.wrangler/
 *.log
 .DS_Store

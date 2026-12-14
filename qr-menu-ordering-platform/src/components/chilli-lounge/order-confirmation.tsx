@@ -1,21 +1,42 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useOrderStore } from "@/lib/store";
+import { apiFetch } from "@/lib/api";
 import { Flame, AlertCircle, RotateCcw, Clock } from "lucide-react";
 import { motion } from "framer-motion";
 
 const estimatedTimes: Record<string, string> = {
   dine_in: "20-30 minutes",
   delivery: "40-50 minutes",
-  takeaway: "15-25 minutes",
+  take_away: "15-25 minutes",
 };
 
 export function OrderConfirmation() {
   const orderId = useOrderStore((s) => s.orderId);
   const orderType = useOrderStore((s) => s.orderType);
+  const confirmedOrder = useOrderStore((s) => s.confirmedOrder);
   const webhookError = useOrderStore((s) => s.webhookError);
-  const specialInstructions = useOrderStore((s) => s.specialInstructions);
   const resetOrder = useOrderStore((s) => s.resetOrder);
+  const [liveStatus, setLiveStatus] = useState<string>(
+    confirmedOrder?.orderStatus || "New"
+  );
+
+  useEffect(() => {
+    if (!orderId) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.order_status) setLiveStatus(data.order_status);
+        }
+      } catch {
+        // ignore polling error on confirmation screen
+      }
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [orderId]);
 
   return (
     <div className="min-h-screen bg-[#1f1a17] flex flex-col items-center justify-center px-6">
@@ -63,11 +84,26 @@ export function OrderConfirmation() {
           initial={{ y: 20, opacity: 0, filter: "blur(8px)" }}
           animate={{ y: 0, opacity: 1, filter: "blur(0px)" }}
           transition={{ delay: 0.5, duration: 0.6, ease: "easeOut" }}
-          className="text-[2rem] font-extrabold text-[#f4b41a] mb-2 tracking-tight tabular-nums"
+          className="text-[2.25rem] font-extrabold text-[#f4b41a] mb-1 tracking-tight tabular-nums"
           style={{ fontFamily: "var(--font-fraunces), serif" }}
         >
-          {orderId}
+          Order #{confirmedOrder?.dailyOrderNumber || orderId}
         </motion.p>
+        <p className="text-xs font-mono text-[#a89b8c] mb-3">
+          Order ID: {orderId}
+        </p>
+
+        {/* Live status + total summary */}
+        <div className="flex items-center gap-2 mb-3">
+          <span className="px-3 py-1 rounded-full bg-[#f4b41a]/15 border border-[#f4b41a]/30 text-[#f4b41a] text-xs font-bold">
+            Status: {liveStatus}
+          </span>
+          {confirmedOrder && (
+            <span className="px-3 py-1 rounded-full bg-[#2a2420] border border-[#3d3530] text-[#fbf3e7] text-xs font-semibold tabular-nums">
+              ₹{confirmedOrder.grandTotal} &middot; {confirmedOrder.paymentMethod}
+            </span>
+          )}
+        </div>
 
         {/* Estimated time */}
         {orderType && estimatedTimes[orderType] && (
@@ -99,7 +135,7 @@ export function OrderConfirmation() {
                 Thank you for dining with us at Dine Devine!
               </p>
             </div>
-          ) : orderType === "takeaway" ? (
+          ) : orderType === "take_away" ? (
             <div className="flex flex-col gap-2">
               <p className="text-[#fbf3e7] text-sm leading-relaxed">
                 Your order #{orderId} is being prepared — please collect it at the counter in your name.
@@ -131,8 +167,7 @@ export function OrderConfirmation() {
           >
             <AlertCircle className="w-4 h-4 text-[#f4b41a] mt-0.5 flex-shrink-0" />
             <p className="text-xs text-[#f4b41a]/90 leading-relaxed text-left">
-              Syncing failed, but your order has been received. Please inform
-              the staff about your order.
+              Your order is safely saved in our kitchen system. Spreadsheet sync is queued and will retry automatically.
             </p>
           </motion.div>
         )}

@@ -2,8 +2,9 @@
 
 import { useRef, useState, useEffect, useMemo } from "react";
 import { MenuItemCard } from "./menu-item-card";
-import { Flame, Search, X, Loader2 } from "lucide-react";
+import { Flame, Search, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { apiFetch } from "@/lib/api";
 
 export interface MenuItem {
   id?: string;
@@ -43,7 +44,7 @@ export function MenuView() {
   useEffect(() => {
     async function fetchMenu() {
       try {
-        const res = await fetch("/api/menu");
+        const res = await apiFetch("/api/menu");
         if (res.ok) {
           const data: MenuCategory[] = await res.json();
           setMenuCategories(data);
