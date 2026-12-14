@@ -1,0 +1,5 @@
+# Copy this file to .dev.vars for local Wrangler development (never commit .dev.vars)
+ADMIN_JWT_SECRET="replace-with-random-32-byte-secret"
+DASHBOARD_ACCESS_KEY="replace-with-staff-dashboard-secret-or-use-admin-login"
+GOOGLE_SERVICE_ACCOUNT_EMAIL="your-service-account@your-project.iam.gserviceaccount.com"
+GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"

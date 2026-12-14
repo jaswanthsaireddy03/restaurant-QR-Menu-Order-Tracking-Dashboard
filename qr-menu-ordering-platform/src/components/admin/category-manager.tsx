@@ -25,6 +25,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Plus, Pencil, Trash2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { apiFetch } from '@/lib/api';
 
 interface Category {
   id: string;
@@ -85,18 +86,24 @@ export default function CategoryManager({ categories, onDataChange }: CategoryMa
       }
 
       if (editingCategory) {
-        const res = await fetch(`/api/admin/categories/${editingCategory.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
+        const res = await apiFetch(
+          `/api/admin/categories/${editingCategory.id}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify(body),
+          },
+          true
+        );
         if (!res.ok) throw new Error('Failed to update category');
       } else {
-        const res = await fetch('/api/admin/categories', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
+        const res = await apiFetch(
+          '/api/admin/categories',
+          {
+            method: 'POST',
+            body: JSON.stringify(body),
+          },
+          true
+        );
         if (!res.ok) throw new Error('Failed to create category');
       }
 
@@ -116,9 +123,11 @@ export default function CategoryManager({ categories, onDataChange }: CategoryMa
 
     setDeleting(true);
     try {
-      const res = await fetch(`/api/admin/categories/${deleteTarget.id}`, {
-        method: 'DELETE',
-      });
+      const res = await apiFetch(
+        `/api/admin/categories/${deleteTarget.id}`,
+        { method: 'DELETE' },
+        true
+      );
       if (!res.ok) throw new Error('Failed to delete category');
 
       toast.success(`Deleted "${deleteTarget.name}" and its items`);

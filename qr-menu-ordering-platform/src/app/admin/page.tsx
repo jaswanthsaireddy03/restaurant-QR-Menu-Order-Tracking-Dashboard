@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { Flame, LogOut, UtensilsCrossed, Layers, Settings, Loader2, RotateCcw, AlertTriangle, ExternalLink } from "lucide-react";
+import { apiFetch, clearAdminToken, getAdminToken } from "@/lib/api";
 import { MenuManager } from "@/components/admin/menu-manager";
 import CategoryManager from "@/components/admin/category-manager";
 import { Button } from "@/components/ui/button";
@@ -30,8 +30,8 @@ const tabs: { id: TabId; label: string; icon: React.ReactNode }[] = [
 ];
 
 export default function AdminDashboardPage() {
-  const { data: session, status } = useSession();
   const router = useRouter();
+  const [authStatus, setAuthStatus] = useState<"loading" | "authenticated" | "unauthenticated">("loading");
   const [activeTab, setActiveTab] = useState<TabId>("menu-items");
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
@@ -39,16 +39,35 @@ export default function AdminDashboardPage() {
 
   // Auth guard
   useEffect(() => {
-    if (status === "unauthenticated") {
-      router.push("/admin/login");
+    async function verifyAuth() {
+      const token = getAdminToken();
+      if (!token) {
+        setAuthStatus("unauthenticated");
+        router.push("/admin/login");
+        return;
+      }
+      try {
+        const res = await apiFetch("/api/admin/me", {}, true);
+        if (!res.ok) {
+          clearAdminToken();
+          setAuthStatus("unauthenticated");
+          router.push("/admin/login");
+          return;
+        }
+        setAuthStatus("authenticated");
+      } catch {
+        setAuthStatus("unauthenticated");
+        router.push("/admin/login");
+      }
     }
-  }, [status, router]);
+    verifyAuth();
+  }, [router]);
 
   const fetchData = useCallback(async () => {
     try {
       const [catRes, setRes] = await Promise.all([
-        fetch("/api/admin/categories"),
-        fetch("/api/admin/settings"),
+        apiFetch("/api/admin/categories", {}, true),
+        apiFetch("/api/admin/settings", {}, true),
       ]);
 
       if (catRes.ok) {
@@ -67,16 +86,19 @@ export default function AdminDashboardPage() {
   }, []);
 
   useEffect(() => {
-    if (session) fetchData();
-  }, [session, fetchData]);
+    if (authStatus === "authenticated") fetchData();
+  }, [authStatus, fetchData]);
 
   const handleSettingToggle = async (key: string, checked: boolean) => {
     try {
-      const res = await fetch("/api/admin/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key, value: String(checked) }),
-      });
+      const res = await apiFetch(
+        "/api/admin/settings",
+        {
+          method: "PUT",
+          body: JSON.stringify({ key, value: String(checked) }),
+        },
+        true
+      );
       if (res.ok) {
         setSettings((prev) => ({ ...prev, [key]: String(checked) }));
         const label = key.replace(/_/g, " ").replace(/enabled/i, "").trim();
@@ -89,11 +111,14 @@ export default function AdminDashboardPage() {
 
   const handleResetCounter = async (key: string) => {
     try {
-      const res = await fetch("/api/admin/reset-counter", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key }),
-      });
+      const res = await apiFetch(
+        "/api/admin/reset-counter",
+        {
+          method: "POST",
+          body: JSON.stringify({ key }),
+        },
+        true
+      );
       if (res.ok) {
         toast.success(`Counter "${key}" reset to 0`);
       }
@@ -102,7 +127,13 @@ export default function AdminDashboardPage() {
     }
   };
 
-  if (status === "loading" || !session) {
+  const handleLogout = async () => {
+    await apiFetch("/api/admin/logout", { method: "POST" }, true).catch(() => {});
+    clearAdminToken();
+    router.push("/admin/login");
+  };
+
+  if (authStatus !== "authenticated") {
     return (
       <div className="min-h-screen bg-[#1f1a17] flex items-center justify-center">
         <Loader2 className="w-8 h-8 text-[#f4b41a] animate-spin" />
@@ -165,7 +196,7 @@ export default function AdminDashboardPage() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => signOut({ callbackUrl: "/admin/login" })}
+            onClick={handleLogout}
             className="text-[#a89b8c] hover:text-[#fbf3e7] hover:bg-[#3d3530] gap-2"
           >
             <LogOut className="w-4 h-4" />

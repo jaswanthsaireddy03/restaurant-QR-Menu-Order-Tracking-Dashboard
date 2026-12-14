@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useOrderStore } from "@/lib/store";
+import { useOrderStore, type PaymentMethod } from "@/lib/store";
+import { apiFetch } from "@/lib/api";
 import {
   ArrowLeft,
   UtensilsCrossed,
@@ -14,11 +15,19 @@ import {
   User,
   Package,
   MessageSquare,
+  CreditCard,
+  AlertCircle,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { motion, AnimatePresence } from "framer-motion";
+
+const PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
+  { value: "Cash", label: "Cash / Pay at Counter" },
+  { value: "UPI", label: "UPI" },
+  { value: "Card", label: "Card" },
+];
 
 export function CheckoutView() {
   const items = useOrderStore((s) => s.items);
@@ -37,26 +46,31 @@ export function CheckoutView() {
   const setContactNumber = useOrderStore((s) => s.setContactNumber);
   const specialInstructions = useOrderStore((s) => s.specialInstructions);
   const setSpecialInstructions = useOrderStore((s) => s.setSpecialInstructions);
+  const paymentMethod = useOrderStore((s) => s.paymentMethod);
+  const setPaymentMethod = useOrderStore((s) => s.setPaymentMethod);
+  const idempotencyKey = useOrderStore((s) => s.idempotencyKey);
   const setOrderId = useOrderStore((s) => s.setOrderId);
+  const setConfirmedOrder = useOrderStore((s) => s.setConfirmedOrder);
   const setWebhookError = useOrderStore((s) => s.setWebhookError);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [orderTypeSettings, setOrderTypeSettings] = useState({
     dine_in_enabled: "true",
     delivery_enabled: "true",
-    takeaway_enabled: "false",
+    takeaway_enabled: "true",
   });
 
   // Fetch settings for order type toggles
   useEffect(() => {
     async function fetchSettings() {
       try {
-        const res = await fetch("/api/settings");
+        const res = await apiFetch("/api/settings");
         if (res.ok) {
           const data = await res.json();
           setOrderTypeSettings({
             dine_in_enabled: data.dine_in_enabled ?? "true",
             delivery_enabled: data.delivery_enabled ?? "true",
-            takeaway_enabled: data.takeaway_enabled ?? "false",
+            takeaway_enabled: data.takeaway_enabled ?? "true",
           });
         }
       } catch {
@@ -68,14 +82,14 @@ export function CheckoutView() {
 
   // Auto-select the first available order type if none selected or current is disabled
   useEffect(() => {
-    if (!orderType || orderType === "dine_in" && orderTypeSettings.dine_in_enabled !== "true") {
+    if (!orderType || (orderType === "dine_in" && orderTypeSettings.dine_in_enabled !== "true")) {
       if (orderTypeSettings.delivery_enabled === "true") setOrderType("delivery");
-      else if (orderTypeSettings.takeaway_enabled === "true") setOrderType("takeaway");
+      else if (orderTypeSettings.takeaway_enabled === "true") setOrderType("take_away");
       else if (orderTypeSettings.dine_in_enabled === "true") setOrderType("dine_in");
     } else if (orderType === "delivery" && orderTypeSettings.delivery_enabled !== "true") {
       if (orderTypeSettings.dine_in_enabled === "true") setOrderType("dine_in");
-      else if (orderTypeSettings.takeaway_enabled === "true") setOrderType("takeaway");
-    } else if (orderType === "takeaway" && orderTypeSettings.takeaway_enabled !== "true") {
+      else if (orderTypeSettings.takeaway_enabled === "true") setOrderType("take_away");
+    } else if (orderType === "take_away" && orderTypeSettings.takeaway_enabled !== "true") {
       if (orderTypeSettings.dine_in_enabled === "true") setOrderType("dine_in");
       else if (orderTypeSettings.delivery_enabled === "true") setOrderType("delivery");
     }
@@ -84,15 +98,16 @@ export function CheckoutView() {
 
   // Determine which types are visible
   const visibleTypes = [
-    orderTypeSettings.dine_in_enabled === "true" ? "dine_in" as const : null,
-    orderTypeSettings.delivery_enabled === "true" ? "delivery" as const : null,
-    orderTypeSettings.takeaway_enabled === "true" ? "takeaway" as const : null,
+    orderTypeSettings.dine_in_enabled === "true" ? ("dine_in" as const) : null,
+    orderTypeSettings.delivery_enabled === "true" ? ("delivery" as const) : null,
+    orderTypeSettings.takeaway_enabled === "true" ? ("take_away" as const) : null,
   ].filter(Boolean);
 
   const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
   const itemCount = items.reduce((sum, i) => sum + i.quantity, 0);
 
   const isFormValid =
+    items.length > 0 &&
     customerName.trim().length > 0 &&
     (orderType === "dine_in"
       ? tableNumber.trim().length > 0
@@ -100,7 +115,7 @@ export function CheckoutView() {
         ? deliveryAddress.trim().length > 0 &&
           deliveryPincode.trim().length > 0 &&
           contactNumber.trim().length > 0
-        : orderType === "takeaway"
+        : orderType === "take_away"
           ? contactNumber.trim().length > 0
           : false);
 
@@ -108,58 +123,64 @@ export function CheckoutView() {
     if (!isFormValid || !orderType || isSubmitting) return;
 
     setIsSubmitting(true);
+    setSubmitError(null);
 
     try {
-      // Get the next sequential order ID from the server
-      const idRes = await fetch("/api/order/next-id", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: orderType }),
-      });
-      const idData = await idRes.json();
-      if (!idRes.ok || !idData.orderId) throw new Error("Failed to get order ID");
-      const orderId = idData.orderId as string;
-
       const payload = {
-        order_id: orderId,
+        idempotency_key: idempotencyKey,
         order_type: orderType,
-        timestamp: new Date().toISOString(),
-        customer: {
-          name: customerName.trim(),
-          contact_number:
-            orderType === "delivery" || orderType === "takeaway"
-              ? contactNumber.trim()
-              : null,
-          address: orderType === "delivery" ? deliveryAddress.trim() : null,
-          pincode: orderType === "delivery" ? deliveryPincode.trim() : null,
-          table_number: orderType === "dine_in" ? tableNumber.trim() : null,
-        },
-        special_instructions: specialInstructions.trim() || null,
+        customer_name: customerName.trim(),
+        customer_phone: contactNumber.trim(),
+        table_number: orderType === "dine_in" ? tableNumber.trim() : "",
+        delivery_address: orderType === "delivery" ? deliveryAddress.trim() : "",
+        delivery_pincode: orderType === "delivery" ? deliveryPincode.trim() : "",
+        special_instructions: specialInstructions.trim(),
+        payment_method: paymentMethod,
         items: items.map((i) => ({
+          menu_item_id: i.id ?? null,
           name: i.name,
-          price: i.price,
           quantity: i.quantity,
-          subtotal: i.price * i.quantity,
         })),
-        total_amount: total,
-        item_count: itemCount,
       };
 
-      // Fire webhook in background — non-blocking
-      fetch("/api/order", {
+      // Persist order to D1 database BEFORE showing confirmation
+      const res = await apiFetch("/api/orders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      }).catch((err) => {
-        console.error("Webhook sync failed:", err);
-        setWebhookError(true);
       });
 
-      // Show confirmation
-      setOrderId(orderId);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.order) {
+        throw new Error(
+          data.error || "Unable to place order right now. Please try again."
+        );
+      }
+
+      const persisted = data.order;
+      setOrderId(persisted.order_number);
+      setConfirmedOrder({
+        orderNumber: persisted.order_number,
+        dailyOrderNumber: persisted.daily_order_number || persisted.order_number,
+        orderType: persisted.order_type,
+        orderStatus: persisted.order_status,
+        paymentMethod: persisted.payment_method,
+        paymentStatus: persisted.payment_status,
+        grandTotal: persisted.grand_total,
+        subtotal: persisted.subtotal,
+        tax: persisted.tax,
+        deliveryCharges: persisted.delivery_charges,
+        discount: persisted.discount,
+        sheetsSyncStatus: persisted.sheets_sync_status,
+      });
+      setWebhookError(persisted.sheets_sync_status === "failed");
       setCurrentView("confirmation");
     } catch (err) {
       console.error("Order failed:", err);
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : "Network error while placing your order. Please retry."
+      );
       setIsSubmitting(false);
     }
   };
@@ -219,7 +240,7 @@ export function CheckoutView() {
         </div>
 
         {/* ── Order Type Selection ────────────────────── */}
-        {visibleTypes.length > 1 && (
+        {visibleTypes.length > 0 && (
           <>
             <h2
               className="font-bold text-[0.95rem] mb-3 text-[#fbf3e7] flex items-center gap-2.5"
@@ -295,26 +316,26 @@ export function CheckoutView() {
               )}
 
               {/* Takeaway card */}
-              {visibleTypes.includes("takeaway") && (
+              {visibleTypes.includes("take_away") && (
                 <button
                   type="button"
-                  onClick={() => setOrderType("takeaway")}
+                  onClick={() => setOrderType("take_away")}
                   className={`relative p-4 rounded-2xl border-2 transition-all duration-200 flex flex-col items-center gap-2 active:scale-[0.97] ${
-                    orderType === "takeaway"
+                    orderType === "take_away"
                       ? "border-[#c47a3a] bg-[#c47a3a]/10 shadow-md shadow-[#c47a3a]/15"
                       : "border-[#3d3530] bg-[#2a2420] hover:border-[#4d4540]"
                   }`}
                 >
-                  {orderType === "takeaway" && (
+                  {orderType === "take_away" && (
                     <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-[#c47a3a] flex items-center justify-center">
                       <Check className="w-3 h-3 text-white" strokeWidth={3} />
                     </span>
                   )}
                   <Package
-                    className={`w-6 h-6 ${orderType === "takeaway" ? "text-[#c47a3a]" : "text-[#a89b8c]"}`}
+                    className={`w-6 h-6 ${orderType === "take_away" ? "text-[#c47a3a]" : "text-[#a89b8c]"}`}
                   />
                   <span
-                    className={`font-bold text-[0.8rem] ${orderType === "takeaway" ? "text-[#c47a3a]" : "text-[#fbf3e7]"}`}
+                    className={`font-bold text-[0.8rem] ${orderType === "take_away" ? "text-[#c47a3a]" : "text-[#fbf3e7]"}`}
                   >
                     Takeaway
                   </span>
@@ -357,24 +378,47 @@ export function CheckoutView() {
               transition={{ duration: 0.25 }}
               className="overflow-hidden"
             >
-              <div className="bg-[#2a2420] rounded-2xl p-5 border border-[#3d3530] mb-6">
-                <div className="flex items-center gap-2.5 mb-3">
-                  <Hash className="w-4 h-4 text-[#f4b41a]" />
-                  <Label
-                    htmlFor="tableNumber"
-                    className="font-semibold text-sm text-[#fbf3e7]"
-                  >
-                    Table Number
-                  </Label>
+              <div className="bg-[#2a2420] rounded-2xl p-5 border border-[#3d3530] mb-6 space-y-5">
+                <div>
+                  <div className="flex items-center gap-2.5 mb-2.5">
+                    <Hash className="w-4 h-4 text-[#f4b41a]" />
+                    <Label
+                      htmlFor="tableNumber"
+                      className="font-semibold text-sm text-[#fbf3e7]"
+                    >
+                      Table Number
+                    </Label>
+                  </div>
+                  <Input
+                    id="tableNumber"
+                    placeholder="e.g. T12"
+                    value={tableNumber}
+                    onChange={(e) => setTableNumber(e.target.value)}
+                    className="h-11 bg-[#1f1a17] border-[#3d3530] focus-visible:border-[#f4b41a] focus-visible:ring-[#f4b41a]/20 rounded-xl text-sm text-[#fbf3e7] placeholder:text-[#a89b8c]/60"
+                    autoComplete="off"
+                  />
                 </div>
-                <Input
-                  id="tableNumber"
-                  placeholder="e.g. T12"
-                  value={tableNumber}
-                  onChange={(e) => setTableNumber(e.target.value)}
-                  className="h-11 bg-[#1f1a17] border-[#3d3530] focus-visible:border-[#f4b41a] focus-visible:ring-[#f4b41a]/20 rounded-xl text-sm text-[#fbf3e7] placeholder:text-[#a89b8c]/60"
-                  autoComplete="off"
-                />
+                <div>
+                  <div className="flex items-center gap-2.5 mb-2.5">
+                    <Phone className="w-4 h-4 text-[#f4b41a]" />
+                    <Label
+                      htmlFor="contact-dinein"
+                      className="font-semibold text-sm text-[#fbf3e7]"
+                    >
+                      Phone Number
+                      <span className="text-[#a89b8c] font-normal ml-1.5 text-xs">(optional)</span>
+                    </Label>
+                  </div>
+                  <Input
+                    id="contact-dinein"
+                    placeholder="e.g. 9876543210"
+                    value={contactNumber}
+                    onChange={(e) => setContactNumber(e.target.value)}
+                    className="h-11 bg-[#1f1a17] border-[#3d3530] focus-visible:border-[#f4b41a] focus-visible:ring-[#f4b41a]/20 rounded-xl text-sm text-[#fbf3e7] placeholder:text-[#a89b8c]/60"
+                    autoComplete="tel"
+                    inputMode="tel"
+                  />
+                </div>
               </div>
             </motion.div>
           )}
@@ -454,7 +498,7 @@ export function CheckoutView() {
             </motion.div>
           )}
 
-          {orderType === "takeaway" && (
+          {orderType === "take_away" && (
             <motion.div
               key="takeaway-form"
               initial={{ opacity: 0, y: 16, height: 0 }}
@@ -490,6 +534,32 @@ export function CheckoutView() {
           )}
         </AnimatePresence>
 
+        {/* ── Payment Method ───────────────────────────── */}
+        <div className="bg-[#2a2420] rounded-2xl p-5 border border-[#3d3530] mb-6">
+          <div className="flex items-center gap-2.5 mb-3">
+            <CreditCard className="w-4 h-4 text-[#f4b41a]" />
+            <Label className="font-semibold text-sm text-[#fbf3e7]">
+              Payment Method
+            </Label>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {PAYMENT_METHODS.map((pm) => (
+              <button
+                key={pm.value}
+                type="button"
+                onClick={() => setPaymentMethod(pm.value)}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition-all ${
+                  paymentMethod === pm.value
+                    ? "border-[#f4b41a] bg-[#f4b41a]/15 text-[#f4b41a]"
+                    : "border-[#3d3530] bg-[#1f1a17] text-[#a89b8c] hover:text-[#fbf3e7]"
+                }`}
+              >
+                {pm.value}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* ── Special Instructions ─────────────────────── */}
         <div className="bg-[#2a2420] rounded-2xl p-5 border border-[#3d3530] mb-6">
           <div className="flex items-center gap-2.5 mb-2.5">
@@ -511,6 +581,13 @@ export function CheckoutView() {
             className="bg-[#1f1a17] border-[#3d3530] focus-visible:border-[#f4b41a] focus-visible:ring-[#f4b41a]/20 rounded-xl text-sm text-[#fbf3e7] placeholder:text-[#a89b8c]/50 resize-none"
           />
         </div>
+
+        {submitError && (
+          <div className="flex items-start gap-2.5 bg-[#e8402c]/15 border border-[#e8402c]/40 rounded-xl p-3.5 mb-4">
+            <AlertCircle className="w-4 h-4 text-[#e8402c] mt-0.5 shrink-0" />
+            <p className="text-xs text-[#fbf3e7] leading-relaxed">{submitError}</p>
+          </div>
+        )}
       </div>
 
       {/* ── Fixed Bottom Bar ─────────────────────────── */}

@@ -47,11 +47,11 @@
   --color-gold-foreground: #1C1C1E;
   --color-takeaway: #AB47BC;
   --color-takeaway-foreground: #FFFFFF;
-  --color-cream: #FFF8E1;
-  --color-cream-muted: #BDBDBD;
-  --color-charcoal: #1C1C1E;
-  --color-charcoal-light: #2C2C2E;
-  --color-charcoal-lighter: #3A3A3C;
+  --color-cream: var(--cream);
+  --color-cream-muted: var(--cream-muted);
+  --color-charcoal: var(--charcoal);
+  --color-charcoal-light: var(--charcoal-light);
+  --color-charcoal-lighter: var(--charcoal-lighter);
 }
 
 /* Explicit takeaway utilities for Tailwind v4 */
@@ -61,9 +61,48 @@
 .bg-takeaway-foreground { background-color: var(--color-takeaway-foreground); }
 .border-takeaway { border-color: var(--color-takeaway); }
 
-/* The Chilli Lounge Brand Theme (always dark) */
+/* Light Mode Palette */
 :root {
+  --font-geist-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-geist-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
   --radius: 0.625rem;
+  --cream: #1F1A17;
+  --cream-muted: #6B625B;
+  --charcoal: #FAF6F0;
+  --charcoal-light: #FFFFFF;
+  --charcoal-lighter: #EFE8DE;
+  --background: #FAF6F0;
+  --foreground: #1F1A17;
+  --card: #FFFFFF;
+  --card-foreground: #1F1A17;
+  --popover: #FFFFFF;
+  --popover-foreground: #1F1A17;
+  --primary: #E53935;
+  --primary-foreground: #FFF8E1;
+  --secondary: #EFE8DE;
+  --secondary-foreground: #1F1A17;
+  --muted: #EFE8DE;
+  --muted-foreground: #6B625B;
+  --accent: #F9A825;
+  --accent-foreground: #1C1C1E;
+  --destructive: #EF4444;
+  --border: rgba(31, 26, 23, 0.12);
+  --input: rgba(31, 26, 23, 0.14);
+  --ring: #E53935;
+  --chart-1: #E53935;
+  --chart-2: #F9A825;
+  --chart-3: #FF7043;
+  --chart-4: #1F1A17;
+  --chart-5: #6B625B;
+}
+
+/* Dark Mode Palette (The Chilli Lounge / Dine Devine Brand Theme) */
+html.dark {
+  --cream: #FFF8E1;
+  --cream-muted: #BDBDBD;
+  --charcoal: #1C1C1E;
+  --charcoal-light: #2C2C2E;
+  --charcoal-lighter: #3A3A3C;
   --background: #1C1C1E;
   --foreground: #FFF8E1;
   --card: #2C2C2E;

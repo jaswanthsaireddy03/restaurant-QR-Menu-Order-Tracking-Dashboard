@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 81",
-    "build": "next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/public 2>/dev/null; true",
-    "start": "NODE_ENV=production bun .next/standalone/server.js -p 81",
+    "build": "next build",
+    "start": "npx next start -p 81",
     "lint": "eslint .",
     "db:push": "prisma db push",
     "db:generate": "prisma generate",

@@ -7,7 +7,7 @@ import { motion, AnimatePresence } from "framer-motion";
 
 const cardVariant = {
   hidden: { opacity: 0, y: 16 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: "easeOut" } },
+  show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: "easeOut" as const } },
 };
 
 interface MenuItemCardProps {
@@ -72,7 +72,7 @@ export function MenuItemCard({ item, categoryName }: MenuItemCardProps) {
                   whileTap={{ scale: 0.85 }}
                   whileHover={{ scale: 1.05 }}
                   transition={{ type: "spring", stiffness: 400, damping: 20 }}
-                  onClick={() => addItem(item.name, item.price)}
+                  onClick={() => addItem(item.name, item.price, item.id)}
                   className="px-5 py-2.5 bg-[#f4b41a] text-[#1f1a17] rounded-xl text-[0.78rem] font-extrabold tracking-wider hover:bg-[#f5c03a] shadow-md shadow-[#f4b41a]/20 transition-colors"
                 >
                   ADD
