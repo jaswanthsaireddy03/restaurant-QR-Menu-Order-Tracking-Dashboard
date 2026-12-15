@@ -118,6 +118,19 @@ function playNotificationChime() {
   }
 }
 
+function formatCurrentSystemDate(): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
+}
+
+function formatOrderNumberDisplay(num?: string): string {
+  if (!num) return "";
+  return num.startsWith("QRT-") ? num : `#${num}`;
+}
+
 export default function DashboardPage() {
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -126,14 +139,21 @@ export default function DashboardPage() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
 
+  const [todayDisplay, setTodayDisplay] = useState<string>("");
   const [activeTab, setActiveTab] = useState<TabKey>("Delivery");
-  const [completedInitialType, setCompletedInitialType] = useState<"all" | OrderType>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("active");
   const [dateFilter, setDateFilter] = useState<string>("");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [darkMode, setDarkMode] = useState(true);
+
+  useEffect(() => {
+    const syncDate = () => setTodayDisplay(formatCurrentSystemDate());
+    syncDate();
+    const timer = setInterval(syncDate, 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -179,7 +199,7 @@ export default function DashboardPage() {
             ? "Dine In"
             : "Delivery";
 
-      toast(`${label} — #${order.dailyOrderNumber} (${order.orderNumber})`, {
+      toast(`${label} — ${formatOrderNumberDisplay(order.dailyOrderNumber)} (${order.orderNumber})`, {
         description: `${order.customerName}${order.tableNumber ? ` (Table ${order.tableNumber})` : ""} | ₹${order.totalAmount.toLocaleString("en-IN")}`,
         action: {
           label: "View",
@@ -257,10 +277,11 @@ export default function DashboardPage() {
       const res = await updateOrderStatus(orderId, status, paymentStatus);
       if (res.ok) {
         if (status === "Completed") {
+          const label = formatOrderNumberDisplay(target?.dailyOrderNumber);
           toast.success(
             res.alreadyCompleted
-              ? `Order #${target?.dailyOrderNumber || ""} was already completed`
-              : `Order #${target?.dailyOrderNumber || ""} marked Completed`
+              ? `Order ${label} was already completed`
+              : `Order ${label} moved to Completed`
           );
         } else {
           toast.success(`Order updated to ${status}`);
@@ -321,9 +342,6 @@ export default function DashboardPage() {
   const handleTabSelect = useCallback((key: TabKey) => {
     setActiveTab(key);
     setStatusFilter("active");
-    if (key === "Completed") {
-      setCompletedInitialType("all");
-    }
   }, []);
 
   if (checkingAuth) {
@@ -398,10 +416,10 @@ export default function DashboardPage() {
 
       {/* Header */}
       <header className="sticky top-0 z-30 bg-charcoal/95 backdrop-blur-md border-b border-cream/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16 sm:h-20 gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center justify-between py-2.5 sm:py-0 sm:h-20 gap-x-3 gap-y-2">
             <div className="flex items-center gap-3">
-              <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-chili/20 border border-chili/30">
+              <div className="flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-chili/20 border border-chili/30 shrink-0">
                 <Flame className="w-5 h-5 text-chili" />
               </div>
               <div>
@@ -414,7 +432,17 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-3">
+              {todayDisplay && (
+                <div
+                  data-testid="dashboard-current-date"
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-charcoal-light border border-cream/10 text-xs font-semibold text-cream"
+                >
+                  <CalendarDays className="w-3.5 h-3.5 text-gold shrink-0" />
+                  <span className="whitespace-nowrap">{todayDisplay}</span>
+                </div>
+              )}
+
               {lastSyncTime && (
                 <div className="hidden lg:flex items-center gap-1.5 text-xs text-cream-muted">
                   <Clock className="w-3.5 h-3.5" />
@@ -549,19 +577,17 @@ export default function DashboardPage() {
           <CalendarAnalytics orders={orders} />
         ) : activeTab === "Completed" ? (
           <CompletedOrdersView
-            key={completedInitialType}
             orders={orders}
             onResync={handleResync}
-            initialTypeFilter={completedInitialType}
             dateFilter={dateFilter}
             onDateFilterChange={setDateFilter}
           />
         ) : (
           <>
-            {/* Status Counters — Out for Delivery shown ONLY on Delivery tab */}
+            {/* Status Counters — central Completed module holds completed orders; active modules show active/cancelled counts only */}
             <div
               className={`grid grid-cols-2 sm:grid-cols-3 ${
-                activeTab === "Delivery" ? "lg:grid-cols-6" : "lg:grid-cols-5"
+                activeTab === "Delivery" ? "lg:grid-cols-5" : "lg:grid-cols-4"
               } gap-2.5 sm:gap-3 mb-6`}
             >
               {(
@@ -579,7 +605,6 @@ export default function DashboardPage() {
                         } as const,
                       ]
                     : []),
-                  { label: "Completed", status: "Completed", count: scopedCounters.Completed, accent: "text-emerald-300 border-emerald-500/20" },
                   { label: "Cancelled", status: "Cancelled", count: scopedCounters.Cancelled, accent: "text-red-400 border-red-500/20" },
                 ] as const
               ).map((c) => {
@@ -588,14 +613,7 @@ export default function DashboardPage() {
                   <button
                     key={c.status}
                     type="button"
-                    onClick={() => {
-                      if (c.status === "Completed") {
-                        setCompletedInitialType(activeTabDef?.orderType ?? "all");
-                        setActiveTab("Completed");
-                      } else {
-                        setStatusFilter(selected ? "active" : c.status);
-                      }
-                    }}
+                    onClick={() => setStatusFilter(selected ? "active" : c.status)}
                     className={`text-left rounded-xl bg-charcoal-light border p-3.5 transition-all cursor-pointer ${
                       selected ? "ring-2 ring-gold" : c.accent
                     }`}

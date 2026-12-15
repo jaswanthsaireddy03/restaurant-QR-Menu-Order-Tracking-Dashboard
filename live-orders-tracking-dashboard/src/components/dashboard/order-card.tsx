@@ -147,7 +147,9 @@ export function OrderCard({
                   isCompleted ? "text-cream-muted" : "text-cream"
                 }`}
               >
-                #{order.dailyOrderNumber}
+                {order.dailyOrderNumber.startsWith("QRT-")
+                  ? order.dailyOrderNumber
+                  : `#${order.dailyOrderNumber}`}
               </span>
               <span
                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${STATUS_BADGE_STYLES[order.orderStatus]}`}

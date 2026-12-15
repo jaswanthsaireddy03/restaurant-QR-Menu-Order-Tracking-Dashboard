@@ -342,16 +342,16 @@ app.post(
     const isoTimestamp = ist.isoTimestamp;
     const sheetsTab = getSheetsTabLabel(input.order_type);
 
-    // 5a. Atomically generate daily sequential order number (resets to 001 each IST day across all order types)
+    // 5a. Atomically generate independent daily sequential order number per order type (resets to 001 each IST day)
     const dailyRow = await c.env.DB.prepare(
-      `INSERT INTO daily_counters (order_date, last_seq, updated_at)
-       VALUES (?, 1, datetime('now'))
-       ON CONFLICT(order_date) DO UPDATE SET
+      `INSERT INTO daily_type_counters (order_date, order_type, last_seq, updated_at)
+       VALUES (?, ?, 1, datetime('now'))
+       ON CONFLICT(order_date, order_type) DO UPDATE SET
          last_seq = last_seq + 1,
          updated_at = datetime('now')
        RETURNING last_seq`
     )
-      .bind(orderDate)
+      .bind(orderDate, input.order_type)
       .first<{ last_seq: number }>();
 
     const dailySeq = dailyRow?.last_seq ?? 1;

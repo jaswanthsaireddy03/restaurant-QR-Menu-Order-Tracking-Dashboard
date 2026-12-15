@@ -87,7 +87,9 @@ export function OrderConfirmation() {
           className="text-[2.25rem] font-extrabold text-[#f4b41a] mb-1 tracking-tight tabular-nums"
           style={{ fontFamily: "var(--font-fraunces), serif" }}
         >
-          Order #{confirmedOrder?.dailyOrderNumber || orderId}
+          {confirmedOrder?.dailyOrderNumber?.startsWith("QRT-")
+            ? confirmedOrder.dailyOrderNumber
+            : `Order #${confirmedOrder?.dailyOrderNumber || orderId}`}
         </motion.p>
         <p className="text-xs font-mono text-[#a89b8c] mb-3">
           Order ID: {orderId}

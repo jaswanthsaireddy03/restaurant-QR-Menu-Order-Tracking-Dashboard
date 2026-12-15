@@ -261,7 +261,9 @@ export function CompletedOrdersView({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-2xl font-extrabold text-cream">
-                        #{order.dailyOrderNumber}
+                        {order.dailyOrderNumber.startsWith("QRT-")
+                          ? order.dailyOrderNumber
+                          : `#${order.dailyOrderNumber}`}
                       </span>
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                         Completed
@@ -427,7 +429,9 @@ export function CompletedOrdersView({
               <DialogHeader>
                 <DialogTitle className="flex items-center justify-between gap-2 text-lg">
                   <span>
-                    Order #{selectedOrder.dailyOrderNumber}{" "}
+                    {selectedOrder.dailyOrderNumber.startsWith("QRT-")
+                      ? selectedOrder.dailyOrderNumber
+                      : `Order #${selectedOrder.dailyOrderNumber}`}{" "}
                     <span className="text-xs font-mono text-cream-muted ml-1">
                       ({selectedOrder.orderNumber})
                     </span>

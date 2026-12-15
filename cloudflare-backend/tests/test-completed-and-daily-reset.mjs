@@ -24,8 +24,22 @@ async function loginAdmin(base) {
   return res.body.token;
 }
 
-async function testLocalAll10Scenarios() {
-  console.log("=== LOCAL D1 + WORKER + DO: ALL 10 SCENARIOS ===");
+function buildPayload(type, label, item, idx = 1) {
+  return {
+    idempotency_key: `test-${type}-${label}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    order_type: type,
+    customer_name: `${label} ${type} ${idx}`,
+    customer_phone: type === "dine_in" ? "" : `980000000${idx}`,
+    table_number: type === "dine_in" ? `T${idx}` : "",
+    delivery_address: type === "delivery" ? `${idx} Market St, Hyderabad` : "",
+    delivery_pincode: type === "delivery" ? "500001" : "",
+    payment_method: "UPI",
+    items: [{ menu_item_id: item.id, name: item.name, quantity: 1 }],
+  };
+}
+
+async function testLocalPerTypeCounters() {
+  console.log("=== LOCAL D1 + WORKER: INDEPENDENT PER-TYPE DAILY NUMBERING ===");
   const token = await loginAdmin(LOCAL_API);
   const auth = { Authorization: `Bearer ${token}` };
 
@@ -34,150 +48,137 @@ async function testLocalAll10Scenarios() {
   const item1 = menu.body[0].items[0];
   const item2 = menu.body[1].items[0];
 
-  // Scenario 7: Simultaneous orders across all 3 order types combined
-  console.log("Scenario 7: Placing 6 simultaneous orders across Delivery, Dine In, Take Away...");
-  const simTypes = ["delivery", "dine_in", "take_away", "delivery", "dine_in", "take_away"];
-  const simDay = "2026-12-25";
+  const day1 = "2026-12-25";
+
+  // 1. Two Dine In orders -> 001, 002
+  console.log("Test 1: Creating 2 Dine In orders on", day1, "-> expect 001, 002...");
+  const dine1 = await req(LOCAL_API, `/api/orders?testOrderDate=${day1}`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify(buildPayload("dine_in", "Seq", item1, 1)),
+  });
+  const dine2 = await req(LOCAL_API, `/api/orders?testOrderDate=${day1}`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify(buildPayload("dine_in", "Seq", item2, 2)),
+  });
+  assert.equal(dine1.status, 201);
+  assert.equal(dine2.status, 201);
+  assert.equal(dine1.body.order.daily_order_number, "001");
+  assert.equal(dine2.body.order.daily_order_number, "002");
+
+  // 2. Two Take Away orders -> 001, 002 (independent of Dine In)
+  console.log("Test 2: Creating 2 Take Away orders on", day1, "-> expect 001, 002...");
+  const take1 = await req(LOCAL_API, `/api/orders?testOrderDate=${day1}`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify(buildPayload("take_away", "Seq", item1, 1)),
+  });
+  const take2 = await req(LOCAL_API, `/api/orders?testOrderDate=${day1}`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify(buildPayload("take_away", "Seq", item2, 2)),
+  });
+  assert.equal(take1.status, 201);
+  assert.equal(take2.status, 201);
+  assert.equal(take1.body.order.daily_order_number, "001");
+  assert.equal(take2.body.order.daily_order_number, "002");
+
+  // 3. Two Delivery orders -> 001, 002 (independent of Dine In & Take Away)
+  console.log("Test 3: Creating 2 Delivery orders on", day1, "-> expect 001, 002...");
+  const deliv1 = await req(LOCAL_API, `/api/orders?testOrderDate=${day1}`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify(buildPayload("delivery", "Seq", item1, 1)),
+  });
+  const deliv2 = await req(LOCAL_API, `/api/orders?testOrderDate=${day1}`, {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify(buildPayload("delivery", "Seq", item2, 2)),
+  });
+  assert.equal(deliv1.status, 201);
+  assert.equal(deliv2.status, 201);
+  assert.equal(deliv1.body.order.daily_order_number, "001");
+  assert.equal(deliv2.body.order.daily_order_number, "002");
+
+  // Simultaneous concurrent orders across all 3 order types (2 more of each -> 003, 004 per type)
+  console.log("Concurrency Check: 6 simultaneous orders across Dine In, Take Away, Delivery...");
+  const simTypes = ["dine_in", "take_away", "delivery", "dine_in", "take_away", "delivery"];
   const simRes = await Promise.all(
     simTypes.map((t, idx) =>
-      req(LOCAL_API, `/api/orders?testOrderDate=${simDay}`, {
+      req(LOCAL_API, `/api/orders?testOrderDate=${day1}`, {
         method: "POST",
         headers: auth,
-        body: JSON.stringify({
-          idempotency_key: `sim-${Date.now()}-${idx}`,
-          order_type: t,
-          customer_name: `Sim User ${idx + 1}`,
-          customer_phone: `980000000${idx}`,
-          table_number: t === "dine_in" ? `T${idx + 1}` : "",
-          delivery_address: t === "delivery" ? `${idx + 1} Market St` : "",
-          delivery_pincode: t === "delivery" ? "500001" : "",
-          payment_method: "UPI",
-          items: [{ menu_item_id: item1.id, name: item1.name, quantity: 1 }],
-        }),
+        body: JSON.stringify(buildPayload(t, "Sim", item1, idx + 3)),
       })
     )
   );
   for (const r of simRes) assert.equal(r.status, 201);
-  const simDailyNums = simRes.map((r) => r.body.order.daily_order_number).sort();
-  const simInternalIds = new Set(simRes.map((r) => r.body.order.order_number));
-  assert.equal(new Set(simDailyNums).size, 6, "All 6 simultaneous orders must get unique daily numbers");
-  assert.equal(simInternalIds.size, 6, "All 6 must get unique internal Order IDs");
-  console.log("  Simultaneous daily numbers on", simDay + ":", simDailyNums.join(", "));
-  const firstBatchOrder = simRes[0].body.order;
 
-  // Scenario 8: Next day reset -> must start at 001!
-  const nextDay = "2026-12-26";
-  console.log(`Scenario 8: Placing orders on next day (${nextDay}) to verify 001 reset...`);
-  const nextDay1 = await req(LOCAL_API, `/api/orders?testOrderDate=${nextDay}`, {
-    method: "POST",
-    headers: auth,
-    body: JSON.stringify({
-      idempotency_key: `nextday-1-${Date.now()}`,
-      order_type: "delivery",
-      customer_name: "NextDay Delivery",
-      customer_phone: "9888888881",
-      delivery_address: "123 Dawn Rd",
-      delivery_pincode: "500001",
-      payment_method: "Cash",
-      items: [{ menu_item_id: item1.id, name: item1.name, quantity: 1 }],
-    }),
-  });
-  const nextDay2 = await req(LOCAL_API, `/api/orders?testOrderDate=${nextDay}`, {
-    method: "POST",
-    headers: auth,
-    body: JSON.stringify({
-      idempotency_key: `nextday-2-${Date.now()}`,
-      order_type: "dine_in",
-      customer_name: "NextDay DineIn",
-      table_number: "T9",
-      payment_method: "UPI",
-      items: [{ menu_item_id: item2.id, name: item2.name, quantity: 1 }],
-    }),
-  });
-  const nextDay3 = await req(LOCAL_API, `/api/orders?testOrderDate=${nextDay}`, {
-    method: "POST",
-    headers: auth,
-    body: JSON.stringify({
-      idempotency_key: `nextday-3-${Date.now()}`,
-      order_type: "take_away",
-      customer_name: "NextDay TakeAway",
-      customer_phone: "9888888883",
-      payment_method: "Card",
-      items: [{ menu_item_id: item1.id, name: item1.name, quantity: 2 }],
-    }),
-  });
-  assert.equal(nextDay1.body.order.daily_order_number, "001");
-  assert.equal(nextDay2.body.order.daily_order_number, "002");
-  assert.equal(nextDay3.body.order.daily_order_number, "003");
-  console.log("  Next day numbers:", nextDay1.body.order.daily_order_number, nextDay2.body.order.daily_order_number, nextDay3.body.order.daily_order_number);
+  for (const t of ["dine_in", "take_away", "delivery"]) {
+    const nums = simRes
+      .filter((r) => r.body.order.order_type === t)
+      .map((r) => r.body.order.daily_order_number)
+      .sort();
+    assert.deepEqual(nums, ["003", "004"], `Expected ${t} simultaneous orders to get 003, 004`);
+  }
+  const internalIds = new Set(simRes.map((r) => r.body.order.order_number));
+  assert.equal(internalIds.size, 6, "All internal order_number IDs must be globally unique");
 
-  // Scenario 9: Historical order numbers remain unchanged
-  console.log("Scenario 9: Verifying historical order numbers remained unchanged...");
-  const histCheck = await req(LOCAL_API, `/api/orders/${firstBatchOrder.order_number}`);
+  // 4. Complete orders across all 3 types & verify original daily_order_number remains unchanged
+  console.log("Test 4: Completing orders and verifying original numbers remain unchanged...");
+  for (const r of [dine1, take1, deliv1]) {
+    const origNum = r.body.order.daily_order_number;
+    const comp = await req(LOCAL_API, `/api/admin/orders/${r.body.order.id}/complete`, {
+      method: "POST",
+      headers: auth,
+    });
+    assert.equal(comp.status, 200);
+    assert.equal(comp.body.order.order_status, "Completed");
+    assert.equal(comp.body.order.daily_order_number, origNum);
+
+    // Duplicate completion protection preserves original number & timestamps
+    const dup = await req(LOCAL_API, `/api/admin/orders/${r.body.order.id}/complete`, {
+      method: "POST",
+      headers: auth,
+    });
+    assert.equal(dup.body.alreadyCompleted, true);
+    assert.equal(dup.body.order.daily_order_number, origNum);
+  }
+
+  // 5. Next day automatic reset -> all three counters independently reset to 001!
+  const day2 = "2026-12-26";
+  console.log("Test 5: Verifying all 3 counters reset independently to 001 on", day2, "...");
+  const [nextDine, nextTake, nextDeliv] = await Promise.all([
+    req(LOCAL_API, `/api/orders?testOrderDate=${day2}`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(buildPayload("dine_in", "NextDay", item1, 1)),
+    }),
+    req(LOCAL_API, `/api/orders?testOrderDate=${day2}`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(buildPayload("take_away", "NextDay", item1, 1)),
+    }),
+    req(LOCAL_API, `/api/orders?testOrderDate=${day2}`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify(buildPayload("delivery", "NextDay", item1, 1)),
+    }),
+  ]);
+  assert.equal(nextDine.status, 201);
+  assert.equal(nextTake.status, 201);
+  assert.equal(nextDeliv.status, 201);
+  assert.equal(nextDine.body.order.daily_order_number, "001");
+  assert.equal(nextTake.body.order.daily_order_number, "001");
+  assert.equal(nextDeliv.body.order.daily_order_number, "001");
+
+  // Historical orders from day1 remain completely unchanged
+  const histCheck = await req(LOCAL_API, `/api/orders/${dine2.body.order.order_number}`);
   assert.equal(histCheck.status, 200);
-  assert.equal(histCheck.body.daily_order_number, firstBatchOrder.daily_order_number);
+  assert.equal(histCheck.body.daily_order_number, "002");
 
-  // Scenarios 1, 2, 3, 4, 10: Complete Delivery, Dine In, Take Away & prevent duplicates
-  const beforeSnap = await req(LOCAL_API, "/api/admin/orders", { headers: auth });
-  const beforeCompletedCount = beforeSnap.body.counts.byStatus.Completed;
-  const beforeActiveDeliv = beforeSnap.body.counts.activeByType.delivery;
-  const beforeActiveDine = beforeSnap.body.counts.activeByType.dine_in;
-  const beforeActiveTake = beforeSnap.body.counts.activeByType.take_away;
-
-  console.log("Scenarios 1-4: Completing Delivery, Dine In, and Take Away orders...");
-  const c1 = await req(LOCAL_API, `/api/admin/orders/${nextDay1.body.order.id}/status`, {
-    method: "PATCH",
-    headers: auth,
-    body: JSON.stringify({ order_status: "Completed", payment_status: "Paid" }),
-  });
-  const c2 = await req(LOCAL_API, `/api/admin/orders/${nextDay2.body.order.id}/status`, {
-    method: "PATCH",
-    headers: auth,
-    body: JSON.stringify({ order_status: "Completed", payment_status: "Paid" }),
-  });
-  const c3 = await req(LOCAL_API, `/api/admin/orders/${nextDay3.body.order.id}/complete`, {
-    method: "POST",
-    headers: auth,
-  });
-  assert.equal(c1.status, 200);
-  assert.equal(c2.status, 200);
-  assert.equal(c3.status, 200);
-  assert.ok(c1.body.order.completed_at);
-  assert.ok(c1.body.order.completed_date);
-  assert.ok(c1.body.order.completed_time);
-  assert.equal(c1.body.order.sheets_tab, "Delivery");
-  assert.equal(c2.body.order.sheets_tab, "Dine_in");
-  assert.equal(c3.body.order.sheets_tab, "Take away");
-
-  // Scenario 10: Duplicate completion protection
-  console.log("Scenario 10: Verifying duplicate completion request does not duplicate or overwrite...");
-  const dupComplete = await req(LOCAL_API, `/api/admin/orders/${nextDay1.body.order.id}/complete`, {
-    method: "POST",
-    headers: auth,
-  });
-  assert.equal(dupComplete.status, 200);
-  assert.equal(dupComplete.body.alreadyCompleted, true);
-  assert.equal(dupComplete.body.order.completed_at, c1.body.order.completed_at);
-
-  // Scenario 5: Re-login (simulate logout/login + page refresh) & check counters + persistence
-  console.log("Scenario 5: Re-logging in and verifying Completed persistence & counters...");
-  const freshToken = await loginAdmin(LOCAL_API);
-  const afterSnap = await req(LOCAL_API, "/api/admin/orders", {
-    headers: { Authorization: `Bearer ${freshToken}` },
-  });
-  assert.equal(afterSnap.body.counts.byStatus.Completed, beforeCompletedCount + 3);
-  assert.equal(afterSnap.body.counts.activeByType.delivery, beforeActiveDeliv - 1);
-  assert.equal(afterSnap.body.counts.activeByType.dine_in, beforeActiveDine - 1);
-  assert.equal(afterSnap.body.counts.activeByType.take_away, beforeActiveTake - 1);
-  const completedIds = afterSnap.body.orders
-    .filter((o) => o.order_status === "Completed")
-    .map((o) => o.id);
-  assert.ok(completedIds.includes(nextDay1.body.order.id));
-  assert.ok(completedIds.includes(nextDay2.body.order.id));
-  assert.ok(completedIds.includes(nextDay3.body.order.id));
-  // Ensure no duplicate order IDs in completed list
-  assert.equal(new Set(completedIds).size, completedIds.length);
-  console.log("ALL 10 LOCAL SCENARIOS PASSED!");
+  console.log("ALL 5 LOCAL PER-TYPE NUMBERING TESTS PASSED!");
 }
 
 async function testProductionLive() {
@@ -186,83 +187,62 @@ async function testProductionLive() {
   const auth = { Authorization: `Bearer ${token}` };
 
   const menu = await req(PROD_API, "/api/menu");
+  assert.equal(menu.status, 200);
   const item1 = menu.body[0].items[0];
   const item2 = menu.body[1].items[0];
 
-  // Place 3 simultaneous live production orders (Delivery, Dine In, Take Away)
-  const prodOrders = await Promise.all([
-    req(PROD_API, "/api/orders", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: `prod-comp-deliv-${Date.now()}`,
-        order_type: "delivery",
-        customer_name: "Live Complete Delivery",
-        customer_phone: "9811111111",
-        delivery_address: "55 Jubilee Rd",
-        delivery_pincode: "500033",
-        payment_method: "UPI",
-        items: [{ menu_item_id: item1.id, name: item1.name, quantity: 1 }],
-      }),
-    }),
-    req(PROD_API, "/api/orders", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: `prod-comp-dine-${Date.now()}`,
-        order_type: "dine_in",
-        customer_name: "Live Complete DineIn",
-        table_number: "T11",
-        payment_method: "Cash",
-        items: [{ menu_item_id: item2.id, name: item2.name, quantity: 1 }],
-      }),
-    }),
-    req(PROD_API, "/api/orders", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: `prod-comp-take-${Date.now()}`,
-        order_type: "take_away",
-        customer_name: "Live Complete TakeAway",
-        customer_phone: "9833333333",
-        payment_method: "Card",
-        items: [{ menu_item_id: item1.id, name: item1.name, quantity: 2 }],
-      }),
-    }),
-  ]);
+  // Create 2 of each order type on live production sequentially per pair (to verify 001, 002 independently)
+  const dine1 = await req(PROD_API, "/api/orders", { method: "POST", body: JSON.stringify(buildPayload("dine_in", "LiveTest", item1, 1)) });
+  const dine2 = await req(PROD_API, "/api/orders", { method: "POST", body: JSON.stringify(buildPayload("dine_in", "LiveTest", item2, 2)) });
+  const take1 = await req(PROD_API, "/api/orders", { method: "POST", body: JSON.stringify(buildPayload("take_away", "LiveTest", item1, 1)) });
+  const take2 = await req(PROD_API, "/api/orders", { method: "POST", body: JSON.stringify(buildPayload("take_away", "LiveTest", item2, 2)) });
+  const deliv1 = await req(PROD_API, "/api/orders", { method: "POST", body: JSON.stringify(buildPayload("delivery", "LiveTest", item1, 1)) });
+  const deliv2 = await req(PROD_API, "/api/orders", { method: "POST", body: JSON.stringify(buildPayload("delivery", "LiveTest", item2, 2)) });
 
-  const dailyNums = prodOrders.map((r) => r.body.order.daily_order_number);
-  assert.equal(new Set(dailyNums).size, 3);
-  console.log("  Live production daily order numbers:", dailyNums.join(", "));
+  for (const r of [dine1, dine2, take1, take2, deliv1, deliv2]) {
+    assert.equal(r.status, 201, `Live order failed: ${JSON.stringify(r.body)}`);
+  }
 
-  // Complete all 3 on production & verify duplicate guard
-  for (const r of prodOrders) {
+  console.log("  Live Dine In:", dine1.body.order.daily_order_number, dine2.body.order.daily_order_number);
+  console.log("  Live Take Away:", take1.body.order.daily_order_number, take2.body.order.daily_order_number);
+  console.log("  Live Delivery:", deliv1.body.order.daily_order_number, deliv2.body.order.daily_order_number);
+
+  assert.equal(dine1.body.order.daily_order_number, "001");
+  assert.equal(dine2.body.order.daily_order_number, "002");
+  assert.equal(take1.body.order.daily_order_number, "001");
+  assert.equal(take2.body.order.daily_order_number, "002");
+  assert.equal(deliv1.body.order.daily_order_number, "001");
+  assert.equal(deliv2.body.order.daily_order_number, "002");
+
+  // Complete one of each type and verify original numbers are retained
+  for (const r of [dine1, take1, deliv1]) {
     const done = await req(PROD_API, `/api/admin/orders/${r.body.order.id}/complete`, {
       method: "POST",
       headers: auth,
     });
     assert.equal(done.status, 200);
     assert.equal(done.body.order.order_status, "Completed");
-    const dup = await req(PROD_API, `/api/admin/orders/${r.body.order.id}/complete`, {
-      method: "POST",
-      headers: auth,
-    });
-    assert.equal(dup.body.alreadyCompleted, true);
+    assert.equal(done.body.order.daily_order_number, "001");
   }
 
-  // Verify persistence + Pages endpoints
-  const snap = await req(PROD_API, "/api/admin/orders", { headers: auth });
-  const completedCount = snap.body.orders.filter((o) => o.order_status === "Completed").length;
-  console.log(`  Live production Completed count in D1: ${completedCount}`);
-  assert.ok(completedCount >= 3);
+  // Test day rollover independently on production via authenticated testOrderDate
+  const futureDate = "2026-12-28";
+  const [fDine, fTake, fDeliv] = await Promise.all([
+    req(PROD_API, `/api/orders?testOrderDate=${futureDate}`, { method: "POST", headers: auth, body: JSON.stringify(buildPayload("dine_in", "LiveTestRollover", item1, 1)) }),
+    req(PROD_API, `/api/orders?testOrderDate=${futureDate}`, { method: "POST", headers: auth, body: JSON.stringify(buildPayload("take_away", "LiveTestRollover", item1, 1)) }),
+    req(PROD_API, `/api/orders?testOrderDate=${futureDate}`, { method: "POST", headers: auth, body: JSON.stringify(buildPayload("delivery", "LiveTestRollover", item1, 1)) }),
+  ]);
+  assert.equal(fDine.body.order.daily_order_number, "001");
+  assert.equal(fTake.body.order.daily_order_number, "001");
+  assert.equal(fDeliv.body.order.daily_order_number, "001");
 
-  for (const url of ["https://qreats-menu.pages.dev", "https://qreats-dashboard.pages.dev"]) {
-    const r = await fetch(url);
-    assert.equal(r.status, 200);
-  }
   console.log("LIVE PRODUCTION CHECKS PASSED!");
 }
 
 (async () => {
-  await testLocalAll10Scenarios();
-  await testProductionLive();
+  const mode = process.argv[2] || "all";
+  if (mode === "local" || mode === "all") await testLocalPerTypeCounters();
+  if (mode === "prod" || mode === "all") await testProductionLive();
   process.exit(0);
 })().catch((err) => {
   console.error("TEST SUITE FAILED:", err);

@@ -486,7 +486,9 @@ export function CalendarAnalytics({ orders }: CalendarAnalyticsProps) {
                   {entryIcon(order)}
                   <div className="min-w-0">
                     <span className="text-sm font-semibold text-cream">
-                      #{order.dailyOrderNumber}
+                      {order.dailyOrderNumber.startsWith("QRT-")
+                        ? order.dailyOrderNumber
+                        : `#${order.dailyOrderNumber}`}
                     </span>
                     <span className="text-[11px] font-mono text-cream-muted ml-1.5">
                       ({order.orderNumber})
