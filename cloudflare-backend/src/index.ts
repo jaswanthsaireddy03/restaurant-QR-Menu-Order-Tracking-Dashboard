@@ -4,12 +4,19 @@ import { z } from "zod";
 import {
   ALLOWED_STATUSES_BY_TYPE,
   CreateOrderSchema,
+  ReopenOrderSchema,
+  UpdateOrderSchema,
   UpdateOrderStatusSchema,
   type Env,
-  type OrderItemRecord,
   type OrderRecord,
   type OrderType,
 } from "./types";
+import {
+  attachItemsToOrders,
+  generateOrderReport,
+  getISTDateParts,
+  type ReportMode,
+} from "./services/reports";
 import {
   isAuthorizedAdmin,
   requireAdmin,
@@ -328,16 +335,20 @@ app.post(
     const discount = Math.min(input.discount ?? 0, subtotal);
     const grandTotal = Math.max(0, subtotal + tax + deliveryCharges - discount);
 
-    // 5. Compute IST date/time (allow admin-authenticated testOrderDate for day-rollover verification)
-    const ist = getISTDateAndTime();
-    let orderDate = ist.orderDate;
+    // 5. Compute IST date/time (keep created_at and order_date/order_time consistent)
+    const now = new Date();
+    let ist = getISTDateAndTime(now);
     const requestedTestDate = c.req.query("testOrderDate");
     if (requestedTestDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedTestDate)) {
       const adminOk = await isAuthorizedAdmin(c.req.raw, c.env);
       if (adminOk) {
-        orderDate = requestedTestDate;
+        const aligned = new Date(`${requestedTestDate}T${ist.orderTime}+05:30`);
+        if (!Number.isNaN(aligned.getTime())) {
+          ist = getISTDateAndTime(aligned);
+        }
       }
     }
+    const orderDate = ist.orderDate;
     const orderTime = ist.orderTime;
     const isoTimestamp = ist.isoTimestamp;
     const sheetsTab = getSheetsTabLabel(input.order_type);
@@ -486,6 +497,7 @@ app.get("/api/orders/:orderNumber", async (c) => {
     id: order.id,
     order_number: order.order_number,
     daily_order_number: order.daily_order_number,
+    display_order_number: order.display_order_number,
     order_type: order.order_type,
     order_date: order.order_date,
     order_time: order.order_time,
@@ -604,7 +616,11 @@ app.get("/api/admin/orders", requireAdmin, async (c) => {
   const type = c.req.query("type");
   const status = c.req.query("status");
   const date = c.req.query("date");
+  const fromDate = c.req.query("fromDate");
+  const toDate = c.req.query("toDate");
   const search = c.req.query("search")?.trim().toLowerCase();
+  const limitParam = parseInt(c.req.query("limit") || "2000", 10);
+  const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 10000) : 2000;
 
   const clauses: string[] = [];
   const params: unknown[] = [];
@@ -617,49 +633,64 @@ app.get("/api/admin/orders", requireAdmin, async (c) => {
     clauses.push("order_status = ?");
     params.push(status);
   }
-  if (date) {
-    clauses.push("order_date = ?");
+  const effectiveDateExpr =
+    status === "Completed"
+      ? "COALESCE(NULLIF(completed_date, ''), order_date)"
+      : status
+        ? "order_date"
+        : "(CASE WHEN order_status = 'Completed' THEN COALESCE(NULLIF(completed_date, ''), order_date) ELSE order_date END)";
+
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    clauses.push(`${effectiveDateExpr} = ?`);
     params.push(date);
+  } else {
+    if (fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
+      clauses.push(`${effectiveDateExpr} >= ?`);
+      params.push(fromDate);
+    }
+    if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+      clauses.push(`${effectiveDateExpr} <= ?`);
+      params.push(toDate);
+    }
   }
   if (search) {
-    clauses.push(
-      "(LOWER(order_number) LIKE ? OR LOWER(customer_name) LIKE ? OR LOWER(customer_phone) LIKE ? OR LOWER(table_number) LIKE ?)"
-    );
+    const searchNoHash = search.startsWith("#") ? search.slice(1) : search;
     const pattern = `%${search}%`;
-    params.push(pattern, pattern, pattern, pattern);
+    const patternNoHash = `%${searchNoHash}%`;
+    clauses.push(
+      `(LOWER(order_number) LIKE ?
+        OR LOWER(daily_order_number) LIKE ?
+        OR LOWER(
+          (CASE order_type
+            WHEN 'dine_in' THEN 'di-'
+            WHEN 'take_away' THEN 'ta-'
+            WHEN 'delivery' THEN 'dl-'
+            ELSE ''
+          END) || daily_order_number
+        ) LIKE ?
+        OR LOWER(customer_name) LIKE ?
+        OR LOWER(customer_phone) LIKE ?
+        OR LOWER(table_number) LIKE ?)`
+    );
+    params.push(
+      patternNoHash,
+      patternNoHash,
+      patternNoHash,
+      pattern,
+      pattern,
+      pattern
+    );
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
   const ordersRes = await c.env.DB.prepare(
-    `SELECT * FROM orders ${whereSql} ORDER BY created_at DESC LIMIT 500`
+    `SELECT * FROM orders ${whereSql} ORDER BY created_at DESC LIMIT ?`
   )
-    .bind(...params)
+    .bind(...params, limit)
     .all<Omit<OrderRecord, "items">>();
 
   const rows = ordersRes.results ?? [];
-  let orders: OrderRecord[] = [];
-
-  if (rows.length > 0) {
-    const ids = rows.map((r) => r.id);
-    const placeholders = ids.map(() => "?").join(",");
-    const itemsRes = await c.env.DB.prepare(
-      `SELECT * FROM order_items WHERE order_id IN (${placeholders}) ORDER BY rowid ASC`
-    )
-      .bind(...ids)
-      .all<OrderItemRecord>();
-
-    const itemMap = new Map<string, OrderItemRecord[]>();
-    for (const item of itemsRes.results ?? []) {
-      const list = itemMap.get(item.order_id) ?? [];
-      list.push(item);
-      itemMap.set(item.order_id, list);
-    }
-
-    orders = rows.map((r) => ({
-      ...r,
-      items: itemMap.get(r.id) ?? [],
-    }));
-  }
+  const orders: OrderRecord[] = await attachItemsToOrders(c.env.DB, rows);
 
   // Overall status & type counters (unfiltered by status tab so badges stay accurate)
   const countRows = await c.env.DB.prepare(
@@ -694,7 +725,28 @@ app.get("/api/admin/orders", requireAdmin, async (c) => {
     }
   }
 
-  return c.json({ orders, counts });
+  return c.json({ orders, counts, todayIST: getISTDateParts().orderDate });
+});
+
+app.get("/api/admin/reports", requireAdmin, async (c) => {
+  const modeParam = c.req.query("mode") || "daily";
+  const mode: ReportMode =
+    modeParam === "monthly" || modeParam === "custom" ? modeParam : "daily";
+
+  const report = await generateOrderReport(c.env.DB, {
+    mode,
+    date: c.req.query("date"),
+    month: c.req.query("month"),
+    startDate: c.req.query("startDate"),
+    endDate: c.req.query("endDate"),
+    orderType: c.req.query("orderType"),
+    orderStatus: c.req.query("orderStatus"),
+    paymentStatus: c.req.query("paymentStatus"),
+    paymentMethod: c.req.query("paymentMethod"),
+    search: c.req.query("search"),
+  });
+
+  return c.json(report);
 });
 
 app.patch("/api/admin/orders/:id/status", requireAdmin, async (c) => {
@@ -742,37 +794,70 @@ app.patch("/api/admin/orders/:id/status", requireAdmin, async (c) => {
   const istNow = getISTDateAndTime();
   const nowIso = istNow.isoTimestamp;
   const isCompleting = parsed.data.order_status === "Completed";
+  const wasCompleted = order.order_status === "Completed";
   const completedAt = isCompleting
-    ? order.completed_at || nowIso
-    : order.completed_at;
+    ? wasCompleted
+      ? order.completed_at || nowIso
+      : nowIso
+    : null;
   const completedDate = isCompleting
-    ? order.completed_date || istNow.orderDate
-    : order.completed_date;
+    ? wasCompleted
+      ? order.completed_date || istNow.orderDate
+      : istNow.orderDate
+    : "";
   const completedTime = isCompleting
-    ? order.completed_time || istNow.orderTime
-    : order.completed_time;
+    ? wasCompleted
+      ? order.completed_time || istNow.orderTime
+      : istNow.orderTime
+    : "";
 
-  await c.env.DB.prepare(
-    `UPDATE orders
-     SET order_status = ?,
-         payment_status = ?,
-         completed_at = ?,
-         completed_date = ?,
-         completed_time = ?,
-         sheets_sync_status = 'pending',
-         updated_at = ?
-     WHERE id = ?`
-  )
-    .bind(
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE orders
+       SET order_status = ?,
+           payment_status = ?,
+           completed_at = ?,
+           completed_date = ?,
+           completed_time = ?,
+           first_completed_at = CASE
+             WHEN ? = 1 THEN COALESCE(first_completed_at, ?)
+             ELSE first_completed_at
+           END,
+           sheets_sync_status = 'pending',
+           updated_at = ?
+       WHERE id = ?`
+    ).bind(
       parsed.data.order_status,
       nextPaymentStatus,
       completedAt,
       completedDate,
       completedTime,
+      isCompleting ? 1 : 0,
+      completedAt,
       nowIso,
       order.id
-    )
-    .run();
+    ),
+  ];
+
+  if (isCompleting && !wasCompleted) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO order_completion_history (
+          id, order_id, event_type, previous_status, new_status, event_at, event_date, event_time, notes
+        ) VALUES (?, ?, 'completed', ?, 'Completed', ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        order.id,
+        order.order_status,
+        nowIso,
+        istNow.orderDate,
+        istNow.orderTime,
+        (order.reopen_count ?? 0) > 0 ? "Re-completed after reopen" : "Marked completed"
+      )
+    );
+  }
+
+  await c.env.DB.batch(statements);
 
   const updated = await getOrderById(c.env.DB, order.id);
   if (updated) {
@@ -824,24 +909,39 @@ app.post("/api/admin/orders/:id/complete", requireAdmin, async (c) => {
   }
 
   const istNow = getISTDateAndTime();
-  await c.env.DB.prepare(
-    `UPDATE orders
-     SET order_status = 'Completed',
-         completed_at = ?,
-         completed_date = ?,
-         completed_time = ?,
-         sheets_sync_status = 'pending',
-         updated_at = ?
-     WHERE id = ?`
-  )
-    .bind(
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE orders
+       SET order_status = 'Completed',
+           completed_at = ?,
+           completed_date = ?,
+           completed_time = ?,
+           first_completed_at = COALESCE(first_completed_at, ?),
+           sheets_sync_status = 'pending',
+           updated_at = ?
+       WHERE id = ?`
+    ).bind(
       istNow.isoTimestamp,
       istNow.orderDate,
       istNow.orderTime,
       istNow.isoTimestamp,
+      istNow.isoTimestamp,
       order.id
-    )
-    .run();
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO order_completion_history (
+        id, order_id, event_type, previous_status, new_status, event_at, event_date, event_time, notes
+      ) VALUES (?, ?, 'completed', ?, 'Completed', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      order.id,
+      order.order_status,
+      istNow.isoTimestamp,
+      istNow.orderDate,
+      istNow.orderTime,
+      (order.reopen_count ?? 0) > 0 ? "Re-completed after reopen" : "Marked completed"
+    ),
+  ]);
 
   const updated = await getOrderById(c.env.DB, order.id);
   if (updated) {
@@ -865,6 +965,280 @@ app.post("/api/admin/orders/:id/complete", requireAdmin, async (c) => {
       success: true,
       order: afterSync,
       sheetsSync: syncResult,
+    });
+  }
+
+  c.executionCtx.waitUntil(
+    syncOrderWithRetries(c.env, order.id, "status_update", 3)
+  );
+
+  return c.json({ success: true, order: updated });
+});
+
+app.put("/api/admin/orders/:id", requireAdmin, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!id) return c.json({ error: "Order id is required" }, 400);
+
+  const raw = await c.req.json().catch(() => null);
+  const parsed = UpdateOrderSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      { error: "Validation failed", details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const order = await getOrderById(c.env.DB, id);
+  if (!order) {
+    return c.json({ error: "Order not found" }, 404);
+  }
+
+  const input = parsed.data;
+  const resolvedItems = input.items.map((item) => {
+    const qty = item.quantity;
+    const price = Math.round(item.unit_price * 100) / 100;
+    const itemSubtotal = Math.round(qty * price * 100) / 100;
+    return {
+      id: item.id && item.id.trim() ? item.id.trim() : crypto.randomUUID(),
+      menu_item_id: item.menu_item_id ?? null,
+      item_name: item.item_name.trim(),
+      customizations: (item.customizations ?? "").trim(),
+      quantity: qty,
+      unit_price: price,
+      subtotal: itemSubtotal,
+    };
+  });
+
+  const totalItemCount = resolvedItems.reduce((sum, i) => sum + i.quantity, 0);
+  const subtotal = Math.round(resolvedItems.reduce((sum, i) => sum + i.subtotal, 0) * 100) / 100;
+  const tax = input.tax !== undefined ? input.tax : order.tax;
+  const deliveryCharges =
+    input.order_type === "delivery"
+      ? input.delivery_charges !== undefined
+        ? input.delivery_charges
+        : order.delivery_charges
+      : 0;
+  const discount = Math.min(
+    input.discount !== undefined ? input.discount : order.discount,
+    subtotal
+  );
+  const grandTotal = Math.max(
+    0,
+    Math.round((subtotal + tax + deliveryCharges - discount) * 100) / 100
+  );
+
+  const tableNumber = input.order_type === "dine_in" ? input.table_number.trim() : "";
+  const deliveryAddress =
+    input.order_type === "delivery" ? input.delivery_address.trim() : "";
+  const deliveryPincode =
+    input.order_type === "delivery" ? input.delivery_pincode.trim() : "";
+  const sheetsTab = getSheetsTabLabel(input.order_type);
+  const istNow = getISTDateAndTime();
+  const nowIso = istNow.isoTimestamp;
+
+  let nextDailyOrderNumber = order.daily_order_number;
+  if (input.order_type !== order.order_type) {
+    const conflict = await c.env.DB.prepare(
+      `SELECT id FROM orders
+       WHERE order_date = ? AND order_type = ? AND daily_order_number = ? AND id != ?
+       LIMIT 1`
+    )
+      .bind(order.order_date, input.order_type, order.daily_order_number, order.id)
+      .first<{ id: string }>();
+
+    if (conflict) {
+      const seqRow = await c.env.DB.prepare(
+        `INSERT INTO daily_type_counters (order_date, order_type, last_seq, updated_at)
+         VALUES (?, ?, 1, ?)
+         ON CONFLICT(order_date, order_type) DO UPDATE SET
+           last_seq = last_seq + 1,
+           updated_at = excluded.updated_at
+         RETURNING last_seq`
+      )
+        .bind(order.order_date, input.order_type, nowIso)
+        .first<{ last_seq: number }>();
+      nextDailyOrderNumber = String(seqRow?.last_seq ?? 1).padStart(3, "0");
+    }
+  }
+
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE orders
+       SET order_type = ?,
+           daily_order_number = ?,
+           customer_name = ?,
+           customer_phone = ?,
+           table_number = ?,
+           delivery_address = ?,
+           delivery_pincode = ?,
+           total_item_count = ?,
+           subtotal = ?,
+           tax = ?,
+           delivery_charges = ?,
+           discount = ?,
+           grand_total = ?,
+           payment_method = ?,
+           payment_status = ?,
+           special_instructions = ?,
+           sheets_tab = ?,
+           sheets_sync_status = 'pending',
+           updated_at = ?
+       WHERE id = ?`
+    ).bind(
+      input.order_type,
+      nextDailyOrderNumber,
+      input.customer_name.trim(),
+      input.customer_phone.trim(),
+      tableNumber,
+      deliveryAddress,
+      deliveryPincode,
+      totalItemCount,
+      subtotal,
+      tax,
+      deliveryCharges,
+      discount,
+      grandTotal,
+      input.payment_method,
+      input.payment_status,
+      input.special_instructions.trim(),
+      sheetsTab,
+      nowIso,
+      order.id
+    ),
+    c.env.DB.prepare("DELETE FROM order_items WHERE order_id = ?").bind(order.id),
+  ];
+
+  for (const item of resolvedItems) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO order_items (id, order_id, menu_item_id, item_name, customizations, quantity, unit_price, subtotal)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        item.id,
+        order.id,
+        item.menu_item_id,
+        item.item_name,
+        item.customizations,
+        item.quantity,
+        item.unit_price,
+        item.subtotal
+      )
+    );
+  }
+
+  statements.push(
+    c.env.DB.prepare(
+      `INSERT INTO order_completion_history (
+        id, order_id, event_type, previous_status, new_status, event_at, event_date, event_time, notes
+      ) VALUES (?, ?, 'edited', ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      order.id,
+      order.order_status,
+      order.order_status,
+      nowIso,
+      istNow.orderDate,
+      istNow.orderTime,
+      `Order details updated (${resolvedItems.length} item(s), total ₹${grandTotal})`
+    )
+  );
+
+  await c.env.DB.batch(statements);
+
+  const updated = await getOrderById(c.env.DB, order.id);
+  if (updated) {
+    await broadcastOrderEvent(c.env, {
+      type: "order:updated",
+      timestamp: nowIso,
+      order: updated,
+    });
+  }
+
+  c.executionCtx.waitUntil(
+    syncOrderWithRetries(c.env, order.id, "status_update", 3)
+  );
+
+  return c.json({ success: true, order: updated });
+});
+
+app.post("/api/admin/orders/:id/reopen", requireAdmin, async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!id) return c.json({ error: "Order id is required" }, 400);
+
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = ReopenOrderSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      { error: "Invalid reopen payload", details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const order = await getOrderById(c.env.DB, id);
+  if (!order) {
+    return c.json({ error: "Order not found" }, 404);
+  }
+
+  if (order.order_status !== "Completed") {
+    return c.json(
+      { error: `Only completed orders can be reopened (current status: ${order.order_status}).` },
+      400
+    );
+  }
+
+  const targetStatus = parsed.data.target_status;
+  const allowed = ALLOWED_STATUSES_BY_TYPE[order.order_type];
+  if (!allowed.includes(targetStatus)) {
+    return c.json(
+      { error: `Status "${targetStatus}" is not valid for ${order.order_type} orders.` },
+      400
+    );
+  }
+
+  const istNow = getISTDateAndTime();
+  const nowIso = istNow.isoTimestamp;
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE orders
+       SET order_status = ?,
+           completed_at = NULL,
+           completed_date = '',
+           completed_time = '',
+           first_completed_at = COALESCE(first_completed_at, ?),
+           reopened_at = ?,
+           reopen_count = COALESCE(reopen_count, 0) + 1,
+           sheets_sync_status = 'pending',
+           updated_at = ?
+       WHERE id = ?`
+    ).bind(
+      targetStatus,
+      order.completed_at,
+      nowIso,
+      nowIso,
+      order.id
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO order_completion_history (
+        id, order_id, event_type, previous_status, new_status, event_at, event_date, event_time, notes
+      ) VALUES (?, ?, 'reopened', 'Completed', ?, ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      order.id,
+      targetStatus,
+      nowIso,
+      istNow.orderDate,
+      istNow.orderTime,
+      parsed.data.reason || "Reopened from Completed module"
+    ),
+  ]);
+
+  const updated = await getOrderById(c.env.DB, order.id);
+  if (updated) {
+    await broadcastOrderEvent(c.env, {
+      type: "order:updated",
+      timestamp: nowIso,
+      order: updated,
     });
   }
 

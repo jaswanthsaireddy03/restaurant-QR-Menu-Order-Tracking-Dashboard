@@ -1,677 +1,1050 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { toast } from "sonner";
+import { dashboardFetch } from "@/lib/api";
+import type { OrderReportResponse, ReportMode } from "@/lib/report-types";
+import { exportReportToExcel } from "@/lib/export-excel";
+import { exportReportToPdf } from "@/lib/export-pdf";
 import {
-  format,
-  startOfMonth,
-  endOfMonth,
-  startOfWeek,
-  endOfWeek,
-  addDays,
-  addMonths,
-  subMonths,
-  isSameMonth,
-  isToday,
-  parseISO,
-  subDays,
-} from "date-fns";
+  formatISTDateShort,
+  formatOrderTimestampIST,
+  getCurrentMonthIST,
+  getTodayIST,
+  getYesterdayIST,
+} from "@/lib/date-utils";
+import { formatPrefixedOrderNumber, type Order } from "@/types/order";
 import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  AreaChart,
+  Area,
+  Legend,
+} from "recharts";
+import {
+  CalendarDays,
+  CalendarRange,
+  SlidersHorizontal,
+  FileSpreadsheet,
+  FileText,
+  IndianRupee,
+  RefreshCw,
+  RotateCcw,
+  TrendingUp,
+  Award,
+  Search,
   ChevronLeft,
   ChevronRight,
-  Truck,
   UtensilsCrossed,
-  IndianRupee,
-  LayoutGrid,
   Package,
-  CalendarDays,
-  Clock,
-  Flame,
+  Truck,
 } from "lucide-react";
-import type { Order } from "@/types/order";
-
-type TypeFilter = "all" | "delivery" | "dine_in" | "take_away";
-
-interface DateSummaryEntry {
-  total: number;
-  delivery: number;
-  dineIn: number;
-  takeAway: number;
-}
 
 interface CalendarAnalyticsProps {
   orders: Order[];
 }
 
-type QuickRange = "today" | "week" | "7days" | "month";
+const MONTH_OPTIONS = [
+  { value: "01", label: "January" },
+  { value: "02", label: "February" },
+  { value: "03", label: "March" },
+  { value: "04", label: "April" },
+  { value: "05", label: "May" },
+  { value: "06", label: "June" },
+  { value: "07", label: "July" },
+  { value: "08", label: "August" },
+  { value: "09", label: "September" },
+  { value: "10", label: "October" },
+  { value: "11", label: "November" },
+  { value: "12", label: "December" },
+];
+
+const ORDERS_PER_PAGE = 25;
 
 export function CalendarAnalytics({ orders }: CalendarAnalyticsProps) {
-  const today = new Date();
-  const todayStr = format(today, "yyyy-MM-dd");
+  const todayIST = getTodayIST();
+  const currentMonthIST = getCurrentMonthIST();
+  const currentYear = Number(currentMonthIST.slice(0, 4));
+  const currentMonthNum = currentMonthIST.slice(5, 7);
 
-  const [currentMonth, setCurrentMonth] = useState(new Date());
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
-  const [viewMode, setViewMode] = useState<"today" | "day" | "range">("today");
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [rangeStart, setRangeStart] = useState<string | null>(null);
-  const [rangeEnd, setRangeEnd] = useState<string | null>(null);
-  const [isPickingRange, setIsPickingRange] = useState(false);
+  const [mode, setMode] = useState<ReportMode>("daily");
 
-  const monthPrefix = format(currentMonth, "yyyy-MM");
+  // Daily controls
+  const [dailyDate, setDailyDate] = useState<string>(todayIST);
 
-  const dateSummary = useMemo(() => {
-    const summary: Record<string, DateSummaryEntry> = {};
-    for (const o of orders) {
-      const date = o.orderDate;
-      if (!summary[date]) {
-        summary[date] = { total: 0, delivery: 0, dineIn: 0, takeAway: 0 };
-      }
-      summary[date].total++;
-      if (o.orderType === "take_away") summary[date].takeAway++;
-      else if (o.orderType === "delivery") summary[date].delivery++;
-      else summary[date].dineIn++;
+  // Monthly controls
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthNum);
+
+  // Custom controls
+  const [customStartDate, setCustomStartDate] = useState<string>(todayIST);
+  const [customEndDate, setCustomEndDate] = useState<string>(todayIST);
+  const [orderTypeFilter, setOrderTypeFilter] = useState<string>("all");
+  const [orderStatusFilter, setOrderStatusFilter] = useState<string>("all");
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<string>("all");
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>("all");
+  const [customSearch, setCustomSearch] = useState<string>("");
+
+  // Data state
+  const [report, setReport] = useState<OrderReportResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [exportingExcel, setExportingExcel] = useState<boolean>(false);
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [ordersPage, setOrdersPage] = useState<number>(1);
+
+  const yearOptions = useMemo(() => {
+    const years: number[] = [];
+    for (let y = currentYear - 3; y <= currentYear + 1; y++) {
+      years.push(y);
     }
-    return summary;
-  }, [orders]);
+    return years;
+  }, [currentYear]);
 
-  const filteredSummary = useMemo(() => {
-    if (typeFilter === "all") return dateSummary;
-    const result: Record<string, DateSummaryEntry> = {};
-    for (const [date, v] of Object.entries(dateSummary)) {
-      if (typeFilter === "delivery" && v.delivery > 0) {
-        result[date] = { total: v.delivery, delivery: v.delivery, dineIn: 0, takeAway: 0 };
-      } else if (typeFilter === "dine_in" && v.dineIn > 0) {
-        result[date] = { total: v.dineIn, delivery: 0, dineIn: v.dineIn, takeAway: 0 };
-      } else if (typeFilter === "take_away" && v.takeAway > 0) {
-        result[date] = { total: v.takeAway, delivery: 0, dineIn: 0, takeAway: v.takeAway };
-      }
+  const buildQueryString = useCallback(() => {
+    const sp = new URLSearchParams();
+    sp.set("mode", mode);
+    if (mode === "daily") {
+      sp.set("date", dailyDate || todayIST);
+    } else if (mode === "monthly") {
+      sp.set("month", `${selectedYear}-${selectedMonth}`);
+    } else {
+      sp.set("startDate", customStartDate || todayIST);
+      sp.set("endDate", customEndDate || customStartDate || todayIST);
     }
-    return result;
-  }, [dateSummary, typeFilter]);
+    if (orderTypeFilter !== "all") sp.set("orderType", orderTypeFilter);
+    if (orderStatusFilter !== "all") sp.set("orderStatus", orderStatusFilter);
+    if (paymentStatusFilter !== "all") sp.set("paymentStatus", paymentStatusFilter);
+    if (paymentMethodFilter !== "all") sp.set("paymentMethod", paymentMethodFilter);
+    if (customSearch.trim()) sp.set("search", customSearch.trim());
+    return sp.toString();
+  }, [
+    mode,
+    dailyDate,
+    todayIST,
+    selectedYear,
+    selectedMonth,
+    customStartDate,
+    customEndDate,
+    orderTypeFilter,
+    orderStatusFilter,
+    paymentStatusFilter,
+    paymentMethodFilter,
+    customSearch,
+  ]);
 
-  const monthStart = startOfMonth(currentMonth);
-  const monthEnd = endOfMonth(currentMonth);
-  const calStart = startOfWeek(monthStart, { weekStartsOn: 1 });
-  const calEnd = endOfWeek(monthEnd, { weekStartsOn: 1 });
-
-  const days = useMemo(() => {
-    const d: Date[] = [];
-    let day = calStart;
-    while (day <= calEnd) {
-      d.push(day);
-      day = addDays(day, 1);
+  const loadReport = useCallback(async (qs: string) => {
+    const res = await dashboardFetch(`/api/admin/reports?${qs}`);
+    if (!res.ok) {
+      throw new Error(`Report API error (${res.status})`);
     }
-    return d;
-  }, [calStart, calEnd]);
+    return (await res.json()) as OrderReportResponse;
+  }, []);
 
-  const dayStr = (d: Date) => format(d, "yyyy-MM-dd");
-
-  const { fromStr, toStr } = useMemo(() => {
-    if (viewMode === "today") return { fromStr: todayStr, toStr: todayStr };
-    if (viewMode === "day" && selectedDate) return { fromStr: selectedDate, toStr: selectedDate };
-    if (viewMode === "range" && rangeStart && rangeEnd) {
-      return {
-        fromStr: rangeStart > rangeEnd ? rangeEnd : rangeStart,
-        toStr: rangeEnd > rangeStart ? rangeEnd : rangeStart,
-      };
+  const fetchReport = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await loadReport(buildQueryString());
+      setReport(data);
+      setOrdersPage(1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load report");
+    } finally {
+      setLoading(false);
     }
-    return { fromStr: todayStr, toStr: todayStr };
-  }, [viewMode, todayStr, selectedDate, rangeStart, rangeEnd]);
+  }, [buildQueryString, loadReport]);
 
-  const filteredRangeOrders = useMemo(() => {
-    return orders.filter((o) => {
-      if (o.orderDate < fromStr || o.orderDate > toStr) return false;
-      if (typeFilter === "all") return true;
-      return o.orderType === typeFilter;
-    });
-  }, [orders, fromStr, toStr, typeFilter]);
-
-  const summary = useMemo(() => {
-    let total = 0;
-    let delivery = 0;
-    let dineIn = 0;
-    let takeAway = 0;
-    let completed = 0;
-    let cancelled = 0;
-    let revenue = 0;
-    let deliveryRevenue = 0;
-    let dineInRevenue = 0;
-    let takeAwayRevenue = 0;
-    for (const o of filteredRangeOrders) {
-      total++;
-      if (o.orderStatus === "Completed") completed++;
-      if (o.orderStatus === "Cancelled") cancelled++;
-      const nonCancelled = o.orderStatus !== "Cancelled";
-      if (nonCancelled) {
-        revenue += o.totalAmount;
-      }
-      if (o.orderType === "take_away") {
-        takeAway++;
-        if (nonCancelled) takeAwayRevenue += o.totalAmount;
-      } else if (o.orderType === "delivery") {
-        delivery++;
-        if (nonCancelled) deliveryRevenue += o.totalAmount;
-      } else {
-        dineIn++;
-        if (nonCancelled) dineInRevenue += o.totalAmount;
-      }
-    }
-    return {
-      total,
-      delivery,
-      dineIn,
-      takeAway,
-      completed,
-      cancelled,
-      revenue,
-      deliveryRevenue,
-      dineInRevenue,
-      takeAwayRevenue,
+  // Refetch when controls change OR when live orders array updates
+  useEffect(() => {
+    let cancelled = false;
+    const qs = buildQueryString();
+    loadReport(qs)
+      .then((data) => {
+        if (cancelled) return;
+        setReport(data);
+        setError(null);
+        setOrdersPage(1);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Failed to load report");
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
     };
-  }, [filteredRangeOrders]);
+  }, [buildQueryString, loadReport, orders.length]);
 
-  const peakHours = useMemo(() => {
-    const hourCounts: Record<string, number> = {};
-    for (const o of filteredRangeOrders) {
-      const hr = o.orderTime.slice(0, 2);
-      const label = `${hr}:00`;
-      hourCounts[label] = (hourCounts[label] || 0) + 1;
+  const handleResetFilters = () => {
+    if (mode === "daily") {
+      setDailyDate(todayIST);
+    } else if (mode === "monthly") {
+      setSelectedYear(currentYear);
+      setSelectedMonth(currentMonthNum);
+    } else {
+      setCustomStartDate(todayIST);
+      setCustomEndDate(todayIST);
     }
-    return Object.entries(hourCounts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5);
-  }, [filteredRangeOrders]);
-
-  const topItems = useMemo(() => {
-    const itemMap: Record<string, { name: string; qty: number; revenue: number }> = {};
-    for (const o of filteredRangeOrders) {
-      if (o.orderStatus === "Cancelled") continue;
-      for (const item of o.items) {
-        if (!itemMap[item.name]) {
-          itemMap[item.name] = { name: item.name, qty: 0, revenue: 0 };
-        }
-        itemMap[item.name].qty += item.quantity;
-        itemMap[item.name].revenue += item.subtotal;
-      }
-    }
-    return Object.values(itemMap)
-      .sort((a, b) => b.qty - a.qty)
-      .slice(0, 5);
-  }, [filteredRangeOrders]);
-
-  const handleDayClick = useCallback(
-    (ds: string) => {
-      if (isPickingRange) {
-        if (!rangeStart || (rangeStart && rangeEnd)) {
-          setRangeStart(ds);
-          setRangeEnd(null);
-        } else {
-          const s = rangeStart > ds ? ds : rangeStart;
-          const e = rangeStart > ds ? rangeStart : ds;
-          setRangeStart(s);
-          setRangeEnd(e);
-          setIsPickingRange(false);
-          setViewMode("range");
-          setSelectedDate(null);
-        }
-      } else if (selectedDate === ds) {
-        setSelectedDate(null);
-        setViewMode("today");
-      } else {
-        setSelectedDate(ds);
-        setViewMode("day");
-      }
-    },
-    [isPickingRange, rangeStart, rangeEnd, selectedDate]
-  );
-
-  const applyQuickRange = useCallback(
-    (preset: QuickRange) => {
-      setIsPickingRange(false);
-      if (preset === "today") {
-        setViewMode("today");
-        setSelectedDate(null);
-        setRangeStart(null);
-        setRangeEnd(null);
-      } else if (preset === "week") {
-        setRangeStart(format(startOfWeek(today, { weekStartsOn: 1 }), "yyyy-MM-dd"));
-        setRangeEnd(format(endOfWeek(today, { weekStartsOn: 1 }), "yyyy-MM-dd"));
-        setSelectedDate(null);
-        setViewMode("range");
-      } else if (preset === "7days") {
-        setRangeStart(format(subDays(today, 6), "yyyy-MM-dd"));
-        setRangeEnd(todayStr);
-        setSelectedDate(null);
-        setViewMode("range");
-      } else if (preset === "month") {
-        setRangeStart(format(startOfMonth(today), "yyyy-MM-dd"));
-        setRangeEnd(format(endOfMonth(today), "yyyy-MM-dd"));
-        setSelectedDate(null);
-        setViewMode("range");
-      }
-    },
-    [today, todayStr]
-  );
-
-  const rangeLabel = useMemo(() => {
-    if (viewMode === "today") return "Today's Orders";
-    if (viewMode === "day" && selectedDate) {
-      return isToday(parseISO(selectedDate))
-        ? "Today's Orders"
-        : format(parseISO(selectedDate + "T00:00:00"), "EEEE, MMM d");
-    }
-    if (viewMode === "range" && rangeStart && rangeEnd) {
-      const from = parseISO(rangeStart + "T00:00:00");
-      const to = parseISO(rangeEnd + "T00:00:00");
-      if (rangeStart === rangeEnd) {
-        return isToday(from) ? "Today's Orders" : format(from, "EEEE, MMM d");
-      }
-      return `${format(from, "MMM d")} — ${format(to, "MMM d, yyyy")}`;
-    }
-    return "Today's Orders";
-  }, [viewMode, selectedDate, rangeStart, rangeEnd]);
-
-  const monthTotals = useMemo(() => {
-    let total = 0;
-    let delivery = 0;
-    let dineIn = 0;
-    let takeAway = 0;
-    let revenue = 0;
-    for (const o of orders) {
-      if (!o.orderDate.startsWith(monthPrefix)) continue;
-      if (typeFilter !== "all" && o.orderType !== typeFilter) continue;
-      total++;
-      if (o.orderStatus !== "Cancelled") revenue += o.totalAmount;
-      if (o.orderType === "take_away") takeAway++;
-      else if (o.orderType === "delivery") delivery++;
-      else dineIn++;
-    }
-    return { total, delivery, dineIn, takeAway, revenue };
-  }, [orders, monthPrefix, typeFilter]);
-
-  const entryIcon = (order: Order) => {
-    if (order.orderType === "take_away") return <Package className="w-4 h-4 text-takeaway shrink-0" />;
-    if (order.orderType === "delivery") return <Truck className="w-4 h-4 text-chili shrink-0" />;
-    return <UtensilsCrossed className="w-4 h-4 text-gold shrink-0" />;
+    setOrderTypeFilter("all");
+    setOrderStatusFilter("all");
+    setPaymentStatusFilter("all");
+    setPaymentMethodFilter("all");
+    setCustomSearch("");
   };
 
-  const FILTER_OPTIONS: { key: TypeFilter; label: string; icon: typeof Truck; iconColor?: string }[] = [
-    { key: "all", label: "All", icon: LayoutGrid },
-    { key: "delivery", label: "Delivery", icon: Truck, iconColor: "text-chili" },
-    { key: "dine_in", label: "Dine In", icon: UtensilsCrossed, iconColor: "text-gold" },
-    { key: "take_away", label: "Take Away", icon: Package, iconColor: "text-takeaway" },
-  ];
+  const handleExportExcel = async () => {
+    if (!report || exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      await exportReportToExcel(report);
+      toast.success("Excel report downloaded");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Excel export failed");
+    } finally {
+      setExportingExcel(false);
+    }
+  };
 
-  const QUICK_RANGES: { key: QuickRange; label: string }[] = [
-    { key: "today", label: "Today" },
-    { key: "week", label: "This Week" },
-    { key: "7days", label: "Last 7 Days" },
-    { key: "month", label: "This Month" },
-  ];
+  const handleExportPdf = () => {
+    if (!report || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      exportReportToPdf(report);
+      toast.success("PDF report downloaded");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "PDF export failed");
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
-  const activeDate = viewMode === "day" ? selectedDate : viewMode === "today" ? todayStr : null;
+  const summary = report?.summary;
+  const reportOrders = report?.orders ?? [];
+  const totalPages = Math.max(1, Math.ceil(reportOrders.length / ORDERS_PER_PAGE));
+  const pagedOrders = useMemo(() => {
+    const start = (ordersPage - 1) * ORDERS_PER_PAGE;
+    return reportOrders.slice(start, start + ORDERS_PER_PAGE);
+  }, [reportOrders, ordersPage]);
+
+  const orderTypeChartData = useMemo(() => {
+    if (!summary) return [];
+    return [
+      { name: "Dine In", orders: summary.dineInOrders, revenue: summary.dineInRevenue },
+      { name: "Take Away", orders: summary.takeAwayOrders, revenue: summary.takeAwayRevenue },
+      { name: "Delivery", orders: summary.deliveryOrders, revenue: summary.deliveryRevenue },
+    ];
+  }, [summary]);
+
+  const paymentChartData = useMemo(() => {
+    return (report?.paymentBreakdown ?? []).map((p) => ({
+      method: p.method,
+      paid: p.paidAmount,
+      unpaid: p.unpaidAmount,
+    }));
+  }, [report?.paymentBreakdown]);
+
+  const trendChartData = useMemo(() => {
+    return (report?.dailyBreakdown ?? []).map((d) => ({
+      dateLabel: d.date.slice(5),
+      revenue: d.revenue,
+      orders: d.totalOrders,
+    }));
+  }, [report?.dailyBreakdown]);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {QUICK_RANGES.map((q) => (
-            <button
-              key={q.key}
-              onClick={() => applyQuickRange(q.key)}
-              className="px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer border bg-charcoal-light border-cream/10 text-cream-muted hover:text-cream hover:border-cream/20 shrink-0"
-            >
-              {q.label}
-            </button>
-          ))}
-          <button
-            onClick={() => {
-              if (isPickingRange) {
-                setIsPickingRange(false);
-                setRangeStart(null);
-                setRangeEnd(null);
-              } else {
-                setIsPickingRange(true);
-                setRangeStart(null);
-                setRangeEnd(null);
-              }
-            }}
-            className={`px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer border shrink-0 ${
-              isPickingRange || viewMode === "range"
-                ? "bg-gold/15 border-gold/30 text-gold"
-                : "bg-charcoal-light border-cream/10 text-cream-muted hover:text-cream"
-            }`}
-          >
-            {isPickingRange ? "Cancel Range" : "Custom Range"}
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {FILTER_OPTIONS.map((f) => {
-            const Icon = f.icon;
+      {/* Top Bar: Report Mode Tabs + Export Buttons */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="inline-flex items-center bg-charcoal-light rounded-xl p-1 border border-cream/10 overflow-x-auto">
+          {(
+            [
+              { key: "daily", label: "Daily Report", icon: CalendarDays },
+              { key: "monthly", label: "Monthly Report", icon: CalendarRange },
+              { key: "custom", label: "Custom Report", icon: SlidersHorizontal },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = mode === t.key;
             return (
               <button
-                key={f.key}
-                onClick={() => setTypeFilter(f.key)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-all shrink-0 cursor-pointer border ${
-                  typeFilter === f.key
-                    ? "bg-cream/10 text-cream border-cream/15"
-                    : "text-cream-muted hover:text-cream/80 border-transparent"
+                key={t.key}
+                type="button"
+                onClick={() => setMode(t.key)}
+                className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer shrink-0 ${
+                  active
+                    ? "bg-charcoal-lighter text-gold border border-gold/30 shadow"
+                    : "text-cream-muted hover:text-cream"
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 ${f.iconColor || ""}`} />
-                <span>{f.label}</span>
+                <Icon className="w-4 h-4" />
+                {t.label}
               </button>
             );
           })}
         </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={fetchReport}
+            disabled={loading}
+            className="h-10 px-3 rounded-xl bg-charcoal-light border border-cream/10 text-xs font-semibold text-cream-muted hover:text-cream inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={!report || loading || exportingExcel}
+            className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            {exportingExcel ? "Exporting..." : "Export Excel"}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            disabled={!report || loading || exportingPdf}
+            className="h-10 px-3.5 rounded-xl bg-chili hover:bg-chili/90 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+          >
+            <FileText className="w-4 h-4" />
+            {exportingPdf ? "Generating..." : "Export PDF"}
+          </button>
+        </div>
       </div>
 
-      {/* Summary Card */}
-      <div className="rounded-xl bg-charcoal-light border border-cream/10 p-5 sm:p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-base sm:text-lg font-bold text-cream">{rangeLabel}</h3>
-          <span className="text-xs font-medium text-cream-muted">
-            {summary.total} total order{summary.total !== 1 ? "s" : ""}
-          </span>
-        </div>
-
-        {/* Combined Order Counts Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 mb-5">
-          <div className="rounded-lg bg-charcoal-lighter/50 border border-cream/10 p-3">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-cream-muted block">
-              Total Orders
-            </span>
-            <span className="text-xl font-extrabold text-cream mt-0.5 block">
-              {summary.total}
-            </span>
-          </div>
-          <div className="rounded-lg bg-charcoal-lighter/50 border border-chili/20 p-3">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-chili block">
-              Delivery Orders
-            </span>
-            <span className="text-xl font-extrabold text-chili mt-0.5 block">
-              {summary.delivery}
-            </span>
-          </div>
-          <div className="rounded-lg bg-charcoal-lighter/50 border border-gold/20 p-3">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-gold block">
-              Dine In Orders
-            </span>
-            <span className="text-xl font-extrabold text-gold mt-0.5 block">
-              {summary.dineIn}
-            </span>
-          </div>
-          <div className="rounded-lg bg-charcoal-lighter/50 border border-takeaway/20 p-3">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-takeaway block">
-              Take Away Orders
-            </span>
-            <span className="text-xl font-extrabold text-takeaway mt-0.5 block">
-              {summary.takeAway}
-            </span>
-          </div>
-          <div className="rounded-lg bg-charcoal-lighter/50 border border-emerald-500/20 p-3">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 block">
-              Completed Orders
-            </span>
-            <span className="text-xl font-extrabold text-emerald-400 mt-0.5 block">
-              {summary.completed}
-            </span>
-          </div>
-          <div className="rounded-lg bg-charcoal-lighter/50 border border-red-500/20 p-3">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-red-400 block">
-              Cancelled Orders
-            </span>
-            <span className="text-xl font-extrabold text-red-400 mt-0.5 block">
-              {summary.cancelled}
-            </span>
-          </div>
-        </div>
-
-        {/* Total Revenue & Revenue by Order Type */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
-          <div className="flex items-center gap-2 px-4 py-3 rounded-lg bg-charcoal-lighter/50 border border-gold/25">
-            <IndianRupee className="w-5 h-5 text-gold shrink-0" />
-            <div>
-              <span className="text-xl font-extrabold text-gold block leading-tight">
-                {summary.revenue.toLocaleString("en-IN")}
-              </span>
-              <span className="text-[10px] text-cream-muted uppercase tracking-wider">
-                Total Revenue
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 px-4 py-3 rounded-lg bg-charcoal-lighter/50 border border-chili/20">
-            <Truck className="w-4 h-4 text-chili shrink-0" />
-            <div>
-              <span className="text-lg font-extrabold text-cream block leading-tight">
-                ₹{summary.deliveryRevenue.toLocaleString("en-IN")}
-              </span>
-              <span className="text-[10px] text-chili uppercase tracking-wider">
-                Delivery Revenue
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 px-4 py-3 rounded-lg bg-charcoal-lighter/50 border border-gold/20">
-            <UtensilsCrossed className="w-4 h-4 text-gold shrink-0" />
-            <div>
-              <span className="text-lg font-extrabold text-cream block leading-tight">
-                ₹{summary.dineInRevenue.toLocaleString("en-IN")}
-              </span>
-              <span className="text-[10px] text-gold uppercase tracking-wider">
-                Dine In Revenue
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 px-4 py-3 rounded-lg bg-charcoal-lighter/50 border border-takeaway/20">
-            <Package className="w-4 h-4 text-takeaway shrink-0" />
-            <div>
-              <span className="text-lg font-extrabold text-cream block leading-tight">
-                ₹{summary.takeAwayRevenue.toLocaleString("en-IN")}
-              </span>
-              <span className="text-[10px] text-takeaway uppercase tracking-wider">
-                Take Away Revenue
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {filteredRangeOrders.length > 0 ? (
-          <div className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar">
-            {filteredRangeOrders.map((order) => (
-              <div
-                key={order.id}
-                className="flex items-center justify-between gap-3 px-4 py-3 rounded-lg bg-charcoal-lighter/50 border border-cream/10"
+      {/* Filter Controls Card */}
+      <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4 space-y-3">
+        {mode === "daily" && (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="daily-report-date"
+                className="text-xs font-semibold uppercase tracking-wider text-cream-muted"
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  {entryIcon(order)}
-                  <div className="min-w-0">
-                    <span className="text-sm font-semibold text-cream">
-                      {order.dailyOrderNumber.startsWith("QRT-")
-                        ? order.dailyOrderNumber
-                        : `#${order.dailyOrderNumber}`}
-                    </span>
-                    <span className="text-[11px] font-mono text-cream-muted ml-1.5">
-                      ({order.orderNumber})
-                    </span>
-                    <span className="text-xs text-cream-muted ml-2 truncate">
-                      {order.customerName}
-                      {order.tableNumber ? ` — Tbl ${order.tableNumber}` : ""}
-                      {` · ${order.orderStatus}`}
-                    </span>
-                  </div>
-                </div>
-                <span className="text-sm font-bold text-gold shrink-0 flex items-center">
-                  <IndianRupee className="w-3 h-3 mr-0.5" />
-                  {order.totalAmount.toLocaleString("en-IN")}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="flex flex-col items-center justify-center py-10 text-center">
-            <CalendarDays className="w-10 h-10 text-cream-muted mb-3" />
-            <p className="text-sm text-cream-muted">No orders in this period.</p>
+                Select Date (IST)
+              </label>
+              <input
+                id="daily-report-date"
+                type="date"
+                value={dailyDate}
+                onChange={(e) => setDailyDate(e.target.value)}
+                className="h-9 rounded-lg bg-charcoal border border-cream/15 px-3 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDailyDate(todayIST)}
+              className={`h-9 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
+                dailyDate === todayIST
+                  ? "bg-gold/15 border-gold/40 text-gold"
+                  : "bg-charcoal border-cream/10 text-cream-muted hover:text-cream"
+              }`}
+            >
+              Today ({formatISTDateShort(todayIST)})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDailyDate(getYesterdayIST())}
+              className={`h-9 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
+                dailyDate === getYesterdayIST()
+                  ? "bg-gold/15 border-gold/40 text-gold"
+                  : "bg-charcoal border-cream/10 text-cream-muted hover:text-cream"
+              }`}
+            >
+              Yesterday
+            </button>
           </div>
         )}
+
+        {mode === "monthly" && (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="monthly-report-month"
+                className="text-xs font-semibold uppercase tracking-wider text-cream-muted"
+              >
+                Month
+              </label>
+              <select
+                id="monthly-report-month"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="h-9 rounded-lg bg-charcoal border border-cream/15 px-3 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+              >
+                {MONTH_OPTIONS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="monthly-report-year"
+                className="text-xs font-semibold uppercase tracking-wider text-cream-muted"
+              >
+                Year
+              </label>
+              <select
+                id="monthly-report-year"
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                className="h-9 rounded-lg bg-charcoal border border-cream/15 px-3 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedYear(currentYear);
+                setSelectedMonth(currentMonthNum);
+              }}
+              className="h-9 px-3 rounded-lg bg-charcoal border border-cream/10 text-xs font-semibold text-cream-muted hover:text-cream cursor-pointer"
+            >
+              Current Month
+            </button>
+          </div>
+        )}
+
+        {mode === "custom" && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block mb-1">
+                Start Date
+              </label>
+              <input
+                type="date"
+                aria-label="Custom report start date"
+                value={customStartDate}
+                onChange={(e) => setCustomStartDate(e.target.value)}
+                className="w-full h-9 rounded-lg bg-charcoal border border-cream/15 px-2.5 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block mb-1">
+                End Date
+              </label>
+              <input
+                type="date"
+                aria-label="Custom report end date"
+                value={customEndDate}
+                onChange={(e) => setCustomEndDate(e.target.value)}
+                className="w-full h-9 rounded-lg bg-charcoal border border-cream/15 px-2.5 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Shared Filters across Daily, Monthly, and Custom Reports */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-cream/10">
+          <div>
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block mb-1">
+              Order Type
+            </label>
+            <select
+              aria-label="Filter report by order type"
+              value={orderTypeFilter}
+              onChange={(e) => setOrderTypeFilter(e.target.value)}
+              className="w-full h-9 rounded-lg bg-charcoal border border-cream/15 px-2.5 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+            >
+              <option value="all">All Types</option>
+              <option value="dine_in">Dine In</option>
+              <option value="take_away">Take Away</option>
+              <option value="delivery">Delivery</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block mb-1">
+              Order Status
+            </label>
+            <select
+              aria-label="Filter report by order status"
+              value={orderStatusFilter}
+              onChange={(e) => setOrderStatusFilter(e.target.value)}
+              className="w-full h-9 rounded-lg bg-charcoal border border-cream/15 px-2.5 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+            >
+              <option value="all">All Statuses</option>
+              <option value="Completed">Completed</option>
+              <option value="Pending">Pending / Active</option>
+              <option value="Cancelled">Cancelled</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block mb-1">
+              Payment Status
+            </label>
+            <select
+              aria-label="Filter report by payment status"
+              value={paymentStatusFilter}
+              onChange={(e) => setPaymentStatusFilter(e.target.value)}
+              className="w-full h-9 rounded-lg bg-charcoal border border-cream/15 px-2.5 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+            >
+              <option value="all">All Payments</option>
+              <option value="Paid">Paid</option>
+              <option value="Unpaid">Unpaid</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block mb-1">
+              Payment Method
+            </label>
+            <select
+              aria-label="Filter report by payment method"
+              value={paymentMethodFilter}
+              onChange={(e) => setPaymentMethodFilter(e.target.value)}
+              className="w-full h-9 rounded-lg bg-charcoal border border-cream/15 px-2.5 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
+            >
+              <option value="all">All Methods</option>
+              <option value="Cash">Cash</option>
+              <option value="UPI">UPI</option>
+              <option value="Card">Card</option>
+              <option value="Online">Online</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-cream-muted absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={customSearch}
+              onChange={(e) => setCustomSearch(e.target.value)}
+              placeholder="Optional customer name, phone, table, or order # (DI-001, TA-002, DL-001)..."
+              className="w-full h-9 pl-8 pr-3 rounded-lg bg-charcoal border border-cream/15 text-xs text-cream placeholder:text-cream-muted/60 focus:outline-none focus:border-gold"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="h-9 px-3 rounded-lg bg-charcoal border border-cream/15 text-xs font-semibold text-cream-muted hover:text-cream inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Filters
+          </button>
+        </div>
       </div>
 
-      {/* Peak Hours & Top Items */}
-      {(peakHours.length > 0 || topItems.length > 0) && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
-          {peakHours.length > 0 && (
-            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4 sm:p-5">
-              <div className="flex items-center gap-2 mb-4">
-                <Clock className="w-4 h-4 text-chili" />
-                <h4 className="text-sm font-bold text-cream">Peak Hours</h4>
-              </div>
-              <div className="space-y-2">
-                {peakHours.map(([hour, count], idx) => {
-                  const widthPct = Math.max(8, (count / peakHours[0][1]) * 100);
-                  return (
-                    <div key={hour} className="flex items-center gap-3">
-                      <span className="text-xs font-mono text-cream-muted w-12 shrink-0">{hour}</span>
-                      <div className="flex-1 h-6 bg-charcoal-lighter rounded-md overflow-hidden">
-                        <div
-                          className="h-full rounded-md flex items-center px-2"
-                          style={{
-                            width: `${widthPct}%`,
-                            backgroundColor: idx === 0 ? "#E53935" : idx === 1 ? "#F9A825" : "rgba(150,150,150,0.25)",
-                          }}
-                        >
-                          <span className="text-[10px] font-bold text-white">{count}</span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {topItems.length > 0 && (
-            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4 sm:p-5">
-              <div className="flex items-center gap-2 mb-4">
-                <Flame className="w-4 h-4 text-gold" />
-                <h4 className="text-sm font-bold text-cream">Top Items</h4>
-              </div>
-              <div className="space-y-2.5">
-                {topItems.map((item, idx) => {
-                  const widthPct = Math.max(8, (item.qty / topItems[0].qty) * 100);
-                  return (
-                    <div key={item.name}>
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-semibold text-cream truncate">
-                          {idx + 1}. {item.name}
-                        </span>
-                        <span className="text-xs text-cream-muted shrink-0 ml-2">
-                          {item.qty}x — <span className="text-gold font-bold">₹{item.revenue.toLocaleString("en-IN")}</span>
-                        </span>
-                      </div>
-                      <div className="h-1.5 bg-charcoal-lighter rounded-full overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${widthPct}%`,
-                            backgroundColor: idx === 0 ? "#E53935" : idx === 1 ? "#F9A825" : "rgba(150,150,150,0.3)",
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+      {error && (
+        <div className="rounded-xl bg-chili/15 border border-chili/30 p-4 text-xs text-cream">
+          {error}
         </div>
       )}
 
-      {/* Calendar */}
-      <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4 sm:p-6">
-        <div className="flex items-center justify-between mb-5">
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setCurrentMonth(subMonths(currentMonth, 1))}
-              className="p-2 rounded-lg hover:bg-charcoal-lighter text-cream-muted hover:text-cream cursor-pointer"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <h4 className="text-sm font-bold text-cream min-w-[130px] text-center">
-              {format(currentMonth, "MMMM yyyy")}
-            </h4>
-            <button
-              onClick={() => setCurrentMonth(addMonths(currentMonth, 1))}
-              className="p-2 rounded-lg hover:bg-charcoal-lighter text-cream-muted hover:text-cream cursor-pointer"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </div>
-          {isPickingRange && (
-            <span className="text-xs text-gold">
-              {rangeStart && !rangeEnd ? `From ${rangeStart} — click end date` : "Click start date"}
+      {loading && !report ? (
+        <div className="flex items-center justify-center py-20 text-cream-muted text-sm gap-2">
+          <RefreshCw className="w-4 h-4 animate-spin text-gold" />
+          Loading report data...
+        </div>
+      ) : report && summary ? (
+        <>
+          {/* Reporting Period Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-cream-muted px-1">
+            <span>
+              Reporting Period:{" "}
+              <strong className="text-cream">
+                {report.period.startDate === report.period.endDate
+                  ? formatISTDateShort(report.period.startDate)
+                  : `${formatISTDateShort(report.period.startDate)} – ${formatISTDateShort(report.period.endDate)}`}
+              </strong>
             </span>
-          )}
-        </div>
+            <span>Generated (IST): {report.period.generatedAtIST}</span>
+          </div>
 
-        <div className="grid grid-cols-7 gap-1 mb-2">
-          {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
-            <div key={d} className="text-center text-xs font-semibold text-cream-muted py-1.5">
-              {d}
+          {/* Primary KPI Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block">
+                Total Orders
+              </span>
+              <span className="text-2xl font-extrabold text-cream mt-1 block tabular-nums">
+                {summary.totalOrders}
+              </span>
+              <div className="flex flex-wrap gap-2 mt-2 text-[11px]">
+                <span className="text-emerald-400">Completed: {summary.completedOrders}</span>
+                <span className="text-gold">Pending: {summary.pendingOrders}</span>
+                <span className="text-red-400">Cancelled: {summary.cancelledOrders}</span>
+              </div>
             </div>
-          ))}
-        </div>
 
-        <div className="grid grid-cols-7 gap-1">
-          {days.map((day) => {
-            const ds = dayStr(day);
-            const inMonth = isSameMonth(day, currentMonth);
-            const todayCell = isToday(day);
-            const isSelected = activeDate === ds && !isPickingRange;
-            const sum = filteredSummary[ds];
-
-            return (
-              <button
-                key={ds}
-                onClick={() => handleDayClick(ds)}
-                className={`relative flex flex-col items-center justify-center py-2 rounded-lg text-sm transition-all cursor-pointer ${
-                  !inMonth ? "text-cream-muted/20 pointer-events-none" : "hover:bg-charcoal-lighter"
-                } ${todayCell && inMonth && !isSelected ? "ring-1 ring-gold/50" : ""} ${
-                  isSelected ? "bg-cream/10 ring-2 ring-gold text-cream" : ""
-                }`}
-              >
-                <span className={`text-xs sm:text-sm font-medium ${todayCell ? "text-gold font-bold" : "text-cream/80"}`}>
-                  {format(day, "d")}
+            <div className="rounded-xl bg-charcoal-light border border-gold/25 p-4">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block">
+                Total Sales Revenue
+              </span>
+              <span className="text-2xl font-extrabold text-gold mt-1 flex items-center tabular-nums">
+                <IndianRupee className="w-5 h-5 mr-0.5" />
+                {summary.totalRevenue.toLocaleString("en-IN")}
+              </span>
+              <div className="flex flex-wrap gap-3 mt-2 text-[11px]">
+                <span className="text-emerald-400">
+                  Paid ({summary.paidOrders}): ₹{summary.paidRevenue.toLocaleString("en-IN")}
                 </span>
-                {sum && sum.total > 0 && inMonth && (
-                  <span className="text-[10px] font-bold text-gold mt-0.5">{sum.total}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                <span className="text-amber-300">
+                  Unpaid ({summary.unpaidOrders}): ₹{summary.unpaidAmount.toLocaleString("en-IN")}
+                </span>
+              </div>
+            </div>
 
-      {/* Monthly Summary */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-        <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
-          <span className="text-xs font-medium uppercase tracking-wider text-cream-muted">
-            {format(currentMonth, "MMM")} Total
-          </span>
-          <div className="text-2xl font-extrabold text-cream mt-1">{monthTotals.total}</div>
-          <div className="text-xs text-gold mt-1">₹{monthTotals.revenue.toLocaleString("en-IN")}</div>
-        </div>
-        <div className="rounded-xl bg-charcoal-light border border-chili/20 p-4">
-          <span className="text-xs font-medium uppercase tracking-wider text-chili">Delivery</span>
-          <div className="text-2xl font-extrabold text-chili mt-1">{monthTotals.delivery}</div>
-        </div>
-        <div className="rounded-xl bg-charcoal-light border border-gold/20 p-4">
-          <span className="text-xs font-medium uppercase tracking-wider text-gold">Dine In</span>
-          <div className="text-2xl font-extrabold text-gold mt-1">{monthTotals.dineIn}</div>
-        </div>
-        <div className="rounded-xl bg-charcoal-light border border-takeaway/20 p-4">
-          <span className="text-xs font-medium uppercase tracking-wider text-takeaway">Take Away</span>
-          <div className="text-2xl font-extrabold text-takeaway mt-1">{monthTotals.takeAway}</div>
-        </div>
-      </div>
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block">
+                Order Type Mix
+              </span>
+              <div className="mt-2 space-y-1 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-gold inline-flex items-center gap-1.5">
+                    <UtensilsCrossed className="w-3.5 h-3.5" /> Dine In ({summary.dineInOrders})
+                  </span>
+                  <span className="font-mono font-bold text-cream">
+                    ₹{summary.dineInRevenue.toLocaleString("en-IN")}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-takeaway inline-flex items-center gap-1.5">
+                    <Package className="w-3.5 h-3.5" /> Take Away ({summary.takeAwayOrders})
+                  </span>
+                  <span className="font-mono font-bold text-cream">
+                    ₹{summary.takeAwayRevenue.toLocaleString("en-IN")}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-chili inline-flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5" /> Delivery ({summary.deliveryOrders})
+                  </span>
+                  <span className="font-mono font-bold text-cream">
+                    ₹{summary.deliveryRevenue.toLocaleString("en-IN")}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-cream-muted block">
+                Performance Averages
+              </span>
+              <div className="mt-1.5 space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-cream-muted inline-flex items-center gap-1">
+                    <TrendingUp className="w-3.5 h-3.5 text-gold" /> Avg Order Value
+                  </span>
+                  <span className="font-bold text-cream tabular-nums">
+                    ₹{summary.averageOrderValue.toLocaleString("en-IN")}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-cream-muted">Avg Daily Revenue</span>
+                  <span className="font-bold text-cream tabular-nums">
+                    ₹{summary.averageDailyRevenue.toLocaleString("en-IN")}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-cream-muted inline-flex items-center gap-1">
+                    <Award className="w-3.5 h-3.5 text-emerald-400" /> Best Day
+                  </span>
+                  <span className="font-semibold text-emerald-400 text-right">
+                    {summary.bestPerformingDay
+                      ? `${formatISTDateShort(summary.bestPerformingDay.date)} (₹${summary.bestPerformingDay.revenue.toLocaleString("en-IN")})`
+                      : "—"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Charts Row */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
+              <h3 className="text-sm font-bold text-cream mb-3">
+                Order Type Revenue Comparison
+              </h3>
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={orderTypeChartData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                    <XAxis dataKey="name" stroke="#a89b8c" fontSize={11} />
+                    <YAxis stroke="#a89b8c" fontSize={11} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#1f1a17",
+                        borderColor: "rgba(255,255,255,0.15)",
+                        fontSize: "12px",
+                        color: "#fbf3e7",
+                      }}
+                    />
+                    <Bar dataKey="revenue" name="Revenue (₹)" fill="#f4b41a" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
+              <h3 className="text-sm font-bold text-cream mb-3">
+                Payment Method Breakdown (Paid vs Unpaid)
+              </h3>
+              {paymentChartData.length > 0 ? (
+                <div className="h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={paymentChartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                      <XAxis dataKey="method" stroke="#a89b8c" fontSize={11} />
+                      <YAxis stroke="#a89b8c" fontSize={11} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#1f1a17",
+                          borderColor: "rgba(255,255,255,0.15)",
+                          fontSize: "12px",
+                          color: "#fbf3e7",
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: "11px" }} />
+                      <Bar dataKey="paid" name="Paid (₹)" stackId="a" fill="#10b981" />
+                      <Bar dataKey="unpaid" name="Unpaid (₹)" stackId="a" fill="#f59e0b" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="h-56 flex items-center justify-center text-xs text-cream-muted">
+                  No payment records in selected period.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Revenue Trend Chart for Monthly / Multi-day Custom Reports */}
+          {mode !== "daily" && trendChartData.length > 0 && (
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
+              <h3 className="text-sm font-bold text-cream mb-3">
+                Daily Revenue Trend
+              </h3>
+              <div className="h-60 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={trendChartData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" />
+                    <XAxis dataKey="dateLabel" stroke="#a89b8c" fontSize={10} />
+                    <YAxis stroke="#a89b8c" fontSize={11} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#1f1a17",
+                        borderColor: "rgba(255,255,255,0.15)",
+                        fontSize: "12px",
+                        color: "#fbf3e7",
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="revenue"
+                      name="Revenue (₹)"
+                      stroke="#f4b41a"
+                      fill="rgba(244, 180, 26, 0.2)"
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {/* Payment & Item Sales Tables */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4 overflow-x-auto">
+              <h3 className="text-sm font-bold text-cream mb-3">
+                Payment Breakdown
+              </h3>
+              <table className="w-full text-xs text-left">
+                <thead>
+                  <tr className="border-b border-cream/10 text-cream-muted uppercase text-[10px]">
+                    <th className="py-2 pr-3">Method</th>
+                    <th className="py-2 px-2 text-right">Orders</th>
+                    <th className="py-2 px-2 text-right">Paid</th>
+                    <th className="py-2 px-2 text-right">Unpaid</th>
+                    <th className="py-2 pl-2 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.paymentBreakdown.length > 0 ? (
+                    report.paymentBreakdown.map((p) => (
+                      <tr key={p.method} className="border-b border-cream/5">
+                        <td className="py-2 pr-3 font-semibold text-cream">{p.method}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">{p.orderCount}</td>
+                        <td className="py-2 px-2 text-right text-emerald-400 tabular-nums">
+                          ₹{p.paidAmount.toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2 px-2 text-right text-amber-300 tabular-nums">
+                          ₹{p.unpaidAmount.toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2 pl-2 text-right font-bold text-gold tabular-nums">
+                          ₹{p.totalAmount.toLocaleString("en-IN")}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-cream-muted">
+                        No payment data for this period.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4 overflow-x-auto">
+              <h3 className="text-sm font-bold text-cream mb-3">
+                Top-Selling Food Items ({report.itemSalesBreakdown.length})
+              </h3>
+              <div className="max-h-72 overflow-y-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="sticky top-0 bg-charcoal-light">
+                    <tr className="border-b border-cream/10 text-cream-muted uppercase text-[10px]">
+                      <th className="py-2 pr-2">#</th>
+                      <th className="py-2 pr-3">Item</th>
+                      <th className="py-2 px-2 text-right">Qty</th>
+                      <th className="py-2 px-2 text-right">Orders</th>
+                      <th className="py-2 pl-2 text-right">Revenue</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.itemSalesBreakdown.length > 0 ? (
+                      report.itemSalesBreakdown.map((item) => (
+                        <tr key={item.itemName} className="border-b border-cream/5">
+                          <td className="py-2 pr-2 text-cream-muted">{item.rank}</td>
+                          <td className="py-2 pr-3 font-semibold text-cream">{item.itemName}</td>
+                          <td className="py-2 px-2 text-right font-bold text-gold tabular-nums">
+                            {item.totalQuantity}
+                          </td>
+                          <td className="py-2 px-2 text-right tabular-nums">{item.orderCount}</td>
+                          <td className="py-2 pl-2 text-right font-bold text-cream tabular-nums">
+                            ₹{item.totalRevenue.toLocaleString("en-IN")}
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-cream-muted">
+                          No item sales in this period.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Daily Breakdown Table (Monthly & Custom) */}
+          {mode !== "daily" && report.dailyBreakdown.length > 0 && (
+            <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4 overflow-x-auto">
+              <h3 className="text-sm font-bold text-cream mb-3">
+                Daily Breakdown ({report.dailyBreakdown.length} Days)
+              </h3>
+              <div className="max-h-80 overflow-y-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="sticky top-0 bg-charcoal-light">
+                    <tr className="border-b border-cream/10 text-cream-muted uppercase text-[10px]">
+                      <th className="py-2 pr-3">Date</th>
+                      <th className="py-2 px-2 text-right">Orders</th>
+                      <th className="py-2 px-2 text-right">Dine In</th>
+                      <th className="py-2 px-2 text-right">Take Away</th>
+                      <th className="py-2 px-2 text-right">Delivery</th>
+                      <th className="py-2 px-2 text-right">Done</th>
+                      <th className="py-2 px-2 text-right">Pend</th>
+                      <th className="py-2 px-2 text-right">Canc</th>
+                      <th className="py-2 px-2 text-right">Paid</th>
+                      <th className="py-2 px-2 text-right">Unpaid</th>
+                      <th className="py-2 pl-2 text-right">Revenue</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.dailyBreakdown.map((d) => (
+                      <tr key={d.date} className="border-b border-cream/5">
+                        <td className="py-2 pr-3 font-semibold text-cream whitespace-nowrap">
+                          {formatISTDateShort(d.date)}
+                        </td>
+                        <td className="py-2 px-2 text-right font-bold tabular-nums">{d.totalOrders}</td>
+                        <td className="py-2 px-2 text-right text-gold tabular-nums">{d.dineInOrders}</td>
+                        <td className="py-2 px-2 text-right text-takeaway tabular-nums">{d.takeAwayOrders}</td>
+                        <td className="py-2 px-2 text-right text-chili tabular-nums">{d.deliveryOrders}</td>
+                        <td className="py-2 px-2 text-right text-emerald-400 tabular-nums">{d.completedOrders}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">{d.pendingOrders}</td>
+                        <td className="py-2 px-2 text-right text-red-400 tabular-nums">{d.cancelledOrders}</td>
+                        <td className="py-2 px-2 text-right text-emerald-400 tabular-nums">
+                          ₹{d.paidAmount.toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2 px-2 text-right text-amber-300 tabular-nums">
+                          ₹{d.unpaidAmount.toLocaleString("en-IN")}
+                        </td>
+                        <td className="py-2 pl-2 text-right font-bold text-gold tabular-nums">
+                          ₹{d.revenue.toLocaleString("en-IN")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Detailed Order Register Table */}
+          <div className="rounded-xl bg-charcoal-light border border-cream/10 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="text-sm font-bold text-cream">
+                Detailed Order Register ({reportOrders.length} Orders)
+              </h3>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={ordersPage <= 1}
+                    onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                    className="p-1.5 rounded-lg bg-charcoal border border-cream/10 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-cream-muted">
+                    Page {ordersPage} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={ordersPage >= totalPages}
+                    onClick={() => setOrdersPage((p) => Math.min(totalPages, p + 1))}
+                    className="p-1.5 rounded-lg bg-charcoal border border-cream/10 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead>
+                  <tr className="border-b border-cream/10 text-cream-muted uppercase text-[10px]">
+                    <th className="py-2 pr-3">Order #</th>
+                    <th className="py-2 px-2">Type</th>
+                    <th className="py-2 px-2">Customer</th>
+                    <th className="py-2 px-2">Ordered (IST)</th>
+                    <th className="py-2 px-2">Completed (IST)</th>
+                    <th className="py-2 px-2">Items</th>
+                    <th className="py-2 px-2">Payment</th>
+                    <th className="py-2 px-2">Status</th>
+                    <th className="py-2 pl-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pagedOrders.length > 0 ? (
+                    pagedOrders.map((o) => {
+                      const prefixed = formatPrefixedOrderNumber(
+                        o.display_order_number || o.daily_order_number,
+                        o.order_type,
+                        o.order_number
+                      );
+                      return (
+                        <tr key={o.id} className="border-b border-cream/5 align-top">
+                          <td className="py-2.5 pr-3 whitespace-nowrap">
+                            <span className="font-bold text-cream">#{prefixed}</span>
+                            <span className="block text-[10px] font-mono text-cream-muted">
+                              {o.order_number}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 whitespace-nowrap">
+                            {o.order_type === "dine_in"
+                              ? "Dine In"
+                              : o.order_type === "take_away"
+                                ? "Take Away"
+                                : "Delivery"}
+                          </td>
+                          <td className="py-2.5 px-2">
+                            <span className="font-medium text-cream block">{o.customer_name}</span>
+                            <span className="text-[10px] text-cream-muted font-mono">
+                              {o.customer_phone || (o.table_number ? `Tbl ${o.table_number}` : "")}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 whitespace-nowrap text-cream/85">
+                            {formatOrderTimestampIST({
+                              iso: o.created_at,
+                              date: o.order_date,
+                              time: o.order_time,
+                            })}
+                          </td>
+                          <td className="py-2.5 px-2 whitespace-nowrap text-emerald-400">
+                            {formatOrderTimestampIST({
+                              iso: o.completed_at,
+                              date: o.completed_date,
+                              time: o.completed_time,
+                            })}
+                          </td>
+                          <td className="py-2.5 px-2 max-w-[220px]">
+                            {(o.items ?? [])
+                              .map((i) => `${i.quantity}x ${i.item_name}`)
+                              .join(", ")}
+                          </td>
+                          <td className="py-2.5 px-2 whitespace-nowrap">
+                            <span className="block">{o.payment_method}</span>
+                            <span
+                              className={`text-[10px] font-bold ${
+                                o.payment_status === "Paid"
+                                  ? "text-emerald-400"
+                                  : "text-amber-300"
+                              }`}
+                            >
+                              {o.payment_status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                o.order_status === "Completed"
+                                  ? "bg-emerald-500/15 text-emerald-400"
+                                  : o.order_status === "Cancelled"
+                                    ? "bg-red-500/15 text-red-400"
+                                    : "bg-gold/15 text-gold"
+                              }`}
+                            >
+                              {o.order_status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pl-2 text-right font-bold text-gold whitespace-nowrap tabular-nums">
+                            ₹{o.grand_total.toLocaleString("en-IN")}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td colSpan={9} className="py-10 text-center text-cream-muted">
+                        No orders match the selected report filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }

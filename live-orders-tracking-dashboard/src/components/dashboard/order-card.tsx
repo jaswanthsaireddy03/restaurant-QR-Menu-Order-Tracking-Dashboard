@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 import {
+  formatOrderNumberDisplay,
   ORDER_STATUS_FLOW,
   type Order,
   type OrderStatus,
   type PaymentStatus,
 } from "@/types/order";
+import { formatOrderTimestampIST } from "@/lib/date-utils";
 import {
   UtensilsCrossed,
   Truck,
@@ -143,13 +145,11 @@ export function OrderCard({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span
-                className={`text-2xl font-extrabold tracking-tight leading-none ${
+                className={`text-2xl font-extrabold tracking-tight leading-none whitespace-nowrap ${
                   isCompleted ? "text-cream-muted" : "text-cream"
                 }`}
               >
-                {order.dailyOrderNumber.startsWith("QRT-")
-                  ? order.dailyOrderNumber
-                  : `#${order.dailyOrderNumber}`}
+                {formatOrderNumberDisplay(order)}
               </span>
               <span
                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${STATUS_BADGE_STYLES[order.orderStatus]}`}
@@ -164,7 +164,11 @@ export function OrderCard({
               <span>&middot;</span>
               <Clock className="w-3 h-3 shrink-0" />
               <span>
-                {order.orderDate} {order.orderTime}
+                {formatOrderTimestampIST({
+                  iso: order.createdAt,
+                  date: order.orderDate,
+                  time: order.orderTime,
+                })}
               </span>
             </div>
           </div>
@@ -246,15 +250,22 @@ export function OrderCard({
             {order.items.map((item, idx) => (
               <li
                 key={item.id ?? idx}
-                className="flex items-center justify-between text-sm"
+                className="flex items-start justify-between text-sm gap-2"
               >
-                <span className="flex items-center gap-2 text-cream/90 min-w-0">
+                <span className="flex items-start gap-2 text-cream/90 min-w-0">
                   <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1 rounded bg-charcoal-lighter text-xs font-bold text-gold shrink-0">
                     {item.quantity}x
                   </span>
-                  <span className="truncate">{item.name}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate">{item.name}</span>
+                    {item.customizations && (
+                      <span className="block text-[11px] text-cream-muted">
+                        {item.customizations}
+                      </span>
+                    )}
+                  </span>
                 </span>
-                <span className="text-cream-muted whitespace-nowrap ml-3 text-xs font-mono">
+                <span className="text-cream-muted whitespace-nowrap ml-3 text-xs font-mono shrink-0">
                   ₹{item.subtotal}
                 </span>
               </li>
@@ -291,7 +302,7 @@ export function OrderCard({
         <div className="flex flex-col gap-2 pt-2 border-t border-cream/5">
           <div className="flex items-center justify-between gap-2">
             <select
-              aria-label={`Change status for order ${order.orderNumber}`}
+              aria-label={`Change status for order ${order.displayOrderNumber} (${order.orderNumber})`}
               value={order.orderStatus}
               disabled={updating}
               onChange={(e) => handleStatusSelect(e.target.value as OrderStatus)}

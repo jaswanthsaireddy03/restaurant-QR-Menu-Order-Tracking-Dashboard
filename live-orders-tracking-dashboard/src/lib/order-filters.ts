@@ -73,6 +73,24 @@ export function computeScopedCounters(orders: Order[]): ScopedCounters {
   return c;
 }
 
+export function matchesOrderSearch(order: Order, searchQuery: string): boolean {
+  const q = searchQuery.trim().toLowerCase();
+  if (!q) return true;
+  const qNoHash = q.startsWith("#") ? q.slice(1) : q;
+  const prefixed = order.displayOrderNumber.toLowerCase();
+  const rawDaily = order.dailyOrderNumber.toLowerCase();
+  return (
+    prefixed.includes(qNoHash) ||
+    `#${prefixed}`.includes(q) ||
+    rawDaily.includes(qNoHash) ||
+    `#${rawDaily}`.includes(q) ||
+    order.orderNumber.toLowerCase().includes(qNoHash) ||
+    order.customerName.toLowerCase().includes(q) ||
+    order.phoneNumber.toLowerCase().includes(q) ||
+    order.tableNumber.toLowerCase().includes(q)
+  );
+}
+
 export function filterOrdersForTab(
   tabScopedOrders: Order[],
   options: {
@@ -82,7 +100,6 @@ export function filterOrdersForTab(
     sortOrder: "newest" | "oldest";
   }
 ): Order[] {
-  const q = options.searchQuery.trim().toLowerCase();
   const list = tabScopedOrders.filter((o) => {
     if (options.statusFilter === "active") {
       if (o.orderStatus === "Completed" || o.orderStatus === "Cancelled") {
@@ -96,16 +113,7 @@ export function filterOrdersForTab(
       return false;
     }
 
-    if (q) {
-      const match =
-        o.dailyOrderNumber.toLowerCase().includes(q) ||
-        o.orderNumber.toLowerCase().includes(q) ||
-        o.customerName.toLowerCase().includes(q) ||
-        o.phoneNumber.toLowerCase().includes(q) ||
-        o.tableNumber.toLowerCase().includes(q);
-      if (!match) return false;
-    }
-    return true;
+    return matchesOrderSearch(o, options.searchQuery);
   });
 
   return list.sort((a, b) => {

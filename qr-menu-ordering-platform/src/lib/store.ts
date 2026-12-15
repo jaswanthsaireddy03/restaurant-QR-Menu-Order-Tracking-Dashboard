@@ -11,9 +11,40 @@ export type OrderType = "dine_in" | "delivery" | "take_away";
 export type PaymentMethod = "Cash" | "UPI" | "Card";
 export type ViewType = "menu" | "checkout" | "confirmation";
 
+export const ORDER_TYPE_PREFIX: Record<OrderType, string> = {
+  dine_in: "DI",
+  take_away: "TA",
+  delivery: "DL",
+};
+
+export function formatPrefixedOrderNumber(
+  dailyOrderNumber: string | null | undefined,
+  orderType: OrderType,
+  fallbackOrderNumber?: string
+): string {
+  const raw = (dailyOrderNumber ?? "").trim();
+  if (!raw) {
+    return fallbackOrderNumber ?? "";
+  }
+  if (raw.startsWith("QRT-")) {
+    return raw;
+  }
+  const prefixedMatch = raw.match(/^(DI|TA|DL)-(.+)$/i);
+  if (prefixedMatch) {
+    const numPart = /^\d+$/.test(prefixedMatch[2])
+      ? prefixedMatch[2].padStart(3, "0")
+      : prefixedMatch[2];
+    return `${prefixedMatch[1].toUpperCase()}-${numPart}`;
+  }
+  const prefix = ORDER_TYPE_PREFIX[orderType] ?? "ORD";
+  const normalizedNum = /^\d+$/.test(raw) ? raw.padStart(3, "0") : raw;
+  return `${prefix}-${normalizedNum}`;
+}
+
 export interface ConfirmedOrderSummary {
   orderNumber: string;
   dailyOrderNumber: string;
+  displayOrderNumber: string;
   orderType: OrderType;
   orderStatus: string;
   paymentMethod: string;

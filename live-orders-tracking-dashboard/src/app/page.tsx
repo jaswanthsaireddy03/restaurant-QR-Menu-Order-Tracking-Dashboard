@@ -21,6 +21,10 @@ import {
   getTabScopedOrders,
 } from "@/lib/order-filters";
 import {
+  formatCurrentSystemDateIST,
+  getTodayIST,
+} from "@/lib/date-utils";
+import {
   Flame,
   UtensilsCrossed,
   Truck,
@@ -40,11 +44,13 @@ import {
   ArrowUpDown,
   CheckCircle2,
 } from "lucide-react";
-import type {
-  Order,
-  OrderStatus,
-  OrderType,
-  PaymentStatus,
+import {
+  formatOrderNumberDisplay,
+  type Order,
+  type OrderStatus,
+  type OrderType,
+  type PaymentStatus,
+  type UpdateOrderPayload,
 } from "@/types/order";
 
 type TabKey = "Delivery" | "Dine_in" | "Take_away" | "Completed" | "Analytics";
@@ -118,19 +124,6 @@ function playNotificationChime() {
   }
 }
 
-function formatCurrentSystemDate(): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  }).format(new Date());
-}
-
-function formatOrderNumberDisplay(num?: string): string {
-  if (!num) return "";
-  return num.startsWith("QRT-") ? num : `#${num}`;
-}
-
 export default function DashboardPage() {
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -139,17 +132,30 @@ export default function DashboardPage() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
 
-  const [todayDisplay, setTodayDisplay] = useState<string>("");
+  const [todayIST, setTodayIST] = useState<string>(() => getTodayIST());
+  const [todayDisplay, setTodayDisplay] = useState<string>(() => formatCurrentSystemDateIST());
   const [activeTab, setActiveTab] = useState<TabKey>("Delivery");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("active");
-  const [dateFilter, setDateFilter] = useState<string>("");
+  const [dateFilter, setDateFilter] = useState<string>(() => getTodayIST());
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [darkMode, setDarkMode] = useState(true);
 
   useEffect(() => {
-    const syncDate = () => setTodayDisplay(formatCurrentSystemDate());
+    const syncDate = () => {
+      const currentIST = getTodayIST();
+      setTodayDisplay(formatCurrentSystemDateIST());
+      setTodayIST((prevToday) => {
+        if (prevToday !== currentIST) {
+          setDateFilter((prevFilter) =>
+            prevFilter === prevToday ? currentIST : prevFilter
+          );
+          return currentIST;
+        }
+        return prevToday;
+      });
+    };
     syncDate();
     const timer = setInterval(syncDate, 30000);
     return () => clearInterval(timer);
@@ -199,7 +205,7 @@ export default function DashboardPage() {
             ? "Dine In"
             : "Delivery";
 
-      toast(`${label} — ${formatOrderNumberDisplay(order.dailyOrderNumber)} (${order.orderNumber})`, {
+      toast(`${label} — ${formatOrderNumberDisplay(order)} (${order.orderNumber})`, {
         description: `${order.customerName}${order.tableNumber ? ` (Table ${order.tableNumber})` : ""} | ₹${order.totalAmount.toLocaleString("en-IN")}`,
         action: {
           label: "View",
@@ -226,6 +232,8 @@ export default function DashboardPage() {
     refresh,
     updateOrderStatus,
     resyncOrder,
+    editOrder,
+    reopenOrder,
   } = useLiveOrders({
     authenticated,
     onNewOrder: handleNewOrder,
@@ -277,7 +285,7 @@ export default function DashboardPage() {
       const res = await updateOrderStatus(orderId, status, paymentStatus);
       if (res.ok) {
         if (status === "Completed") {
-          const label = formatOrderNumberDisplay(target?.dailyOrderNumber);
+          const label = formatOrderNumberDisplay(target);
           toast.success(
             res.alreadyCompleted
               ? `Order ${label} was already completed`
@@ -303,6 +311,55 @@ export default function DashboardPage() {
       }
     },
     [resyncOrder]
+  );
+
+  const handleEditOrder = useCallback(
+    async (orderId: string, payload: UpdateOrderPayload) => {
+      const res = await editOrder(orderId, payload);
+      if (res.ok && res.order) {
+        toast.success(`Order ${formatOrderNumberDisplay(res.order)} updated successfully`);
+      } else {
+        toast.error(res.error || "Failed to update order");
+      }
+      return res;
+    },
+    [editOrder]
+  );
+
+  const handleReopenOrder = useCallback(
+    async (
+      orderId: string,
+      targetStatus: "New" | "Accepted" | "Preparing" | "Ready" | "Out for Delivery" = "Preparing"
+    ) => {
+      const res = await reopenOrder(orderId, targetStatus);
+      if (res.ok && res.order) {
+        const typeLabel =
+          res.order.orderType === "take_away"
+            ? "Take Away"
+            : res.order.orderType === "dine_in"
+              ? "Dine In"
+              : "Delivery";
+        const nextTab: TabKey =
+          res.order.orderType === "take_away"
+            ? "Take_away"
+            : res.order.orderType === "dine_in"
+              ? "Dine_in"
+              : "Delivery";
+        toast.success(
+          `Order ${formatOrderNumberDisplay(res.order)} reopened and moved to ${typeLabel}`,
+          {
+            action: {
+              label: "View",
+              onClick: () => setActiveTab(nextTab),
+            },
+          }
+        );
+      } else {
+        toast.error(res.error || "Failed to reopen order");
+      }
+      return res;
+    },
+    [reopenOrder]
   );
 
   const activeTabDef = TABS.find((t) => t.key === activeTab);
@@ -579,8 +636,11 @@ export default function DashboardPage() {
           <CompletedOrdersView
             orders={orders}
             onResync={handleResync}
+            onEditOrder={handleEditOrder}
+            onReopenOrder={handleReopenOrder}
             dateFilter={dateFilter}
             onDateFilterChange={setDateFilter}
+            todayIST={todayIST}
           />
         ) : (
           <>
@@ -637,7 +697,7 @@ export default function DashboardPage() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search by Order # (001), Order ID, Customer Name, Phone or Table..."
+                  placeholder="Search by Order # (DL-001, DI-001, TA-001), Order ID, Customer Name, Phone or Table..."
                   className="w-full h-10 pl-9 pr-3 rounded-xl bg-charcoal-light border border-cream/10 text-sm text-cream placeholder:text-cream-muted/60 focus:outline-none focus:border-gold"
                 />
               </div>
@@ -660,6 +720,18 @@ export default function DashboardPage() {
                   <option value="Cancelled">Cancelled</option>
                 </select>
 
+                <button
+                  type="button"
+                  onClick={() => setDateFilter(todayIST)}
+                  className={`h-10 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                    dateFilter === todayIST
+                      ? "bg-gold/15 border-gold/40 text-gold"
+                      : "bg-charcoal-light border-cream/10 text-cream-muted hover:text-cream"
+                  }`}
+                >
+                  Today
+                </button>
+
                 <input
                   type="date"
                   aria-label="Filter by date"
@@ -667,15 +739,18 @@ export default function DashboardPage() {
                   onChange={(e) => setDateFilter(e.target.value)}
                   className="h-10 rounded-xl bg-charcoal-light border border-cream/10 px-3 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
                 />
-                {dateFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setDateFilter("")}
-                    className="h-10 px-2.5 rounded-xl bg-charcoal-light border border-cream/10 text-xs text-cream-muted hover:text-cream cursor-pointer"
-                  >
-                    Clear Date
-                  </button>
-                )}
+
+                <button
+                  type="button"
+                  onClick={() => setDateFilter("")}
+                  className={`h-10 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                    dateFilter === ""
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"
+                      : "bg-charcoal-light border-cream/10 text-cream-muted hover:text-cream"
+                  }`}
+                >
+                  All Dates
+                </button>
 
                 <button
                   type="button"

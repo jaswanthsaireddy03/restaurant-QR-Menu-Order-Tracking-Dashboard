@@ -1,4 +1,10 @@
-import type { Env, OrderItemRecord, OrderRecord } from "../types";
+import {
+  formatDisplayOrderNumber,
+  type Env,
+  type OrderHistoryRecord,
+  type OrderItemRecord,
+  type OrderRecord,
+} from "../types";
 import {
   isGoogleSheetsConfigured,
   syncOrderStatusToGoogleSheets,
@@ -22,9 +28,28 @@ export async function getOrderById(
     .bind(row.id)
     .all<OrderItemRecord>();
 
+  let historyRows: OrderHistoryRecord[] = [];
+  try {
+    const historyResult = await db
+      .prepare(
+        "SELECT * FROM order_completion_history WHERE order_id = ? ORDER BY event_at DESC, rowid DESC"
+      )
+      .bind(row.id)
+      .all<OrderHistoryRecord>();
+    historyRows = historyResult.results ?? [];
+  } catch {
+    historyRows = [];
+  }
+
   return {
     ...row,
+    display_order_number: formatDisplayOrderNumber(
+      row.daily_order_number,
+      row.order_type,
+      row.order_number
+    ),
     items: itemsResult.results ?? [],
+    completion_history: historyRows,
   };
 }
 
@@ -65,15 +90,16 @@ export async function syncOrderWithRetries(
   if (!isGoogleSheetsConfigured(env)) {
     const msg =
       "Google Sheets service account credentials not configured; queued in D1";
+    const nowIso = new Date().toISOString();
     await env.DB.prepare(
       `UPDATE orders
        SET sheets_sync_status = 'failed',
            sheets_sync_attempts = sheets_sync_attempts + 1,
            sheets_last_error = ?,
-           updated_at = datetime('now')
+           updated_at = ?
        WHERE id = ?`
     )
-      .bind(msg, order.id)
+      .bind(msg, nowIso, order.id)
       .run();
     return { ok: false, error: msg };
   }
@@ -94,10 +120,10 @@ export async function syncOrderWithRetries(
              sheets_sync_attempts = sheets_sync_attempts + ?,
              sheets_last_error = '',
              sheets_synced_at = ?,
-             updated_at = datetime('now')
+             updated_at = ?
          WHERE id = ?`
       )
-        .bind(result.tabTitle, attempt, nowIso, order.id)
+        .bind(result.tabTitle, attempt, nowIso, nowIso, order.id)
         .run();
 
       const refreshed = await getOrderById(env.DB, order.id);
@@ -121,15 +147,16 @@ export async function syncOrderWithRetries(
     }
   }
 
+  const failNowIso = new Date().toISOString();
   await env.DB.prepare(
     `UPDATE orders
      SET sheets_sync_status = 'failed',
          sheets_sync_attempts = sheets_sync_attempts + ?,
          sheets_last_error = ?,
-         updated_at = datetime('now')
+         updated_at = ?
      WHERE id = ?`
   )
-    .bind(maxAttempts, lastError.slice(0, 500), order.id)
+    .bind(maxAttempts, lastError.slice(0, 500), failNowIso, order.id)
     .run();
 
   const refreshed = await getOrderById(env.DB, order.id);

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useOrderStore, type PaymentMethod } from "@/lib/store";
+import { formatPrefixedOrderNumber, useOrderStore, type PaymentMethod } from "@/lib/store";
 import { apiFetch } from "@/lib/api";
 import {
   ArrowLeft,
@@ -158,9 +158,15 @@ export function CheckoutView() {
 
       const persisted = data.order;
       setOrderId(persisted.order_number);
+      const dailyNum = persisted.daily_order_number || persisted.order_number;
       setConfirmedOrder({
         orderNumber: persisted.order_number,
-        dailyOrderNumber: persisted.daily_order_number || persisted.order_number,
+        dailyOrderNumber: dailyNum,
+        displayOrderNumber: formatPrefixedOrderNumber(
+          persisted.display_order_number || persisted.daily_order_number,
+          persisted.order_type,
+          persisted.order_number
+        ),
         orderType: persisted.order_type,
         orderStatus: persisted.order_status,
         paymentMethod: persisted.payment_method,

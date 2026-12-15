@@ -14,6 +14,7 @@ import {
   type OrderStatus,
   type OrderType,
   type PaymentStatus,
+  type UpdateOrderPayload,
 } from "@/types/order";
 
 export type ConnectionMode = "websocket" | "polling" | "disconnected";
@@ -107,7 +108,7 @@ export function useLiveOrders({ authenticated, onNewOrder }: UseLiveOrdersOption
   const fetchOrdersSnapshot = useCallback(async () => {
     if (!authenticated) return;
     try {
-      const res = await dashboardFetch("/api/admin/orders");
+      const res = await dashboardFetch("/api/admin/orders?limit=5000");
       if (res.status === 401) {
         setAuthExpired(true);
         setIsLoading(false);
@@ -327,15 +328,15 @@ export function useLiveOrders({ authenticated, onNewOrder }: UseLiveOrdersOption
                 completedAt:
                   orderStatus === "Completed"
                     ? o.completedAt || nowIso
-                    : o.completedAt,
+                    : null,
                 completedDate:
                   orderStatus === "Completed"
                     ? o.completedDate || optDate
-                    : o.completedDate,
+                    : "",
                 completedTime:
                   orderStatus === "Completed"
                     ? o.completedTime || optTime
-                    : o.completedTime,
+                    : "",
                 sheetsSyncStatus: "pending" as const,
                 isNew: false,
               }
@@ -410,6 +411,75 @@ export function useLiveOrders({ authenticated, onNewOrder }: UseLiveOrdersOption
     []
   );
 
+  const editOrder = useCallback(
+    async (
+      orderId: string,
+      payload: UpdateOrderPayload
+    ): Promise<{ ok: boolean; order?: Order; error?: string }> => {
+      try {
+        const res = await dashboardFetch(
+          `/api/admin/orders/${encodeURIComponent(orderId)}`,
+          {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.order) {
+          return { ok: false, error: data.error || "Failed to update order" };
+        }
+        const updated = mapBackendOrder(data.order, false);
+        setOrders((prev) => {
+          const next = prev.map((o) => (o.id === updated.id ? updated : o));
+          setCounts(computeCounts(next));
+          return next;
+        });
+        return { ok: true, order: updated };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Network error",
+        };
+      }
+    },
+    []
+  );
+
+  const reopenOrder = useCallback(
+    async (
+      orderId: string,
+      targetStatus: "New" | "Accepted" | "Preparing" | "Ready" | "Out for Delivery" = "Preparing",
+      reason = ""
+    ): Promise<{ ok: boolean; order?: Order; error?: string }> => {
+      try {
+        const res = await dashboardFetch(
+          `/api/admin/orders/${encodeURIComponent(orderId)}/reopen`,
+          {
+            method: "POST",
+            body: JSON.stringify({ target_status: targetStatus, reason }),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.order) {
+          return { ok: false, error: data.error || "Failed to reopen order" };
+        }
+        const updated = mapBackendOrder(data.order, false);
+        setOrders((prev) => {
+          const next = prev.map((o) => (o.id === updated.id ? updated : o));
+          setCounts(computeCounts(next));
+          return next;
+        });
+        return { ok: true, order: updated };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Network error",
+        };
+      }
+    },
+    []
+  );
+
   return {
     orders,
     counts,
@@ -421,5 +491,7 @@ export function useLiveOrders({ authenticated, onNewOrder }: UseLiveOrdersOption
     refresh: fetchOrdersSnapshot,
     updateOrderStatus,
     resyncOrder,
+    editOrder,
+    reopenOrder,
   };
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useOrderStore } from "@/lib/store";
+import { formatPrefixedOrderNumber, useOrderStore } from "@/lib/store";
 import { apiFetch } from "@/lib/api";
 import { Flame, AlertCircle, RotateCcw, Clock } from "lucide-react";
 import { motion } from "framer-motion";
@@ -21,6 +21,14 @@ export function OrderConfirmation() {
   const [liveStatus, setLiveStatus] = useState<string>(
     confirmedOrder?.orderStatus || "New"
   );
+  const displayNumber = confirmedOrder
+    ? confirmedOrder.displayOrderNumber ||
+      formatPrefixedOrderNumber(
+        confirmedOrder.dailyOrderNumber,
+        confirmedOrder.orderType,
+        confirmedOrder.orderNumber
+      )
+    : orderId || "";
 
   useEffect(() => {
     if (!orderId) return;
@@ -87,9 +95,9 @@ export function OrderConfirmation() {
           className="text-[2.25rem] font-extrabold text-[#f4b41a] mb-1 tracking-tight tabular-nums"
           style={{ fontFamily: "var(--font-fraunces), serif" }}
         >
-          {confirmedOrder?.dailyOrderNumber?.startsWith("QRT-")
-            ? confirmedOrder.dailyOrderNumber
-            : `Order #${confirmedOrder?.dailyOrderNumber || orderId}`}
+          {displayNumber.startsWith("QRT-")
+            ? displayNumber
+            : `Order #${displayNumber}`}
         </motion.p>
         <p className="text-xs font-mono text-[#a89b8c] mb-3">
           Order ID: {orderId}
@@ -140,7 +148,7 @@ export function OrderConfirmation() {
           ) : orderType === "take_away" ? (
             <div className="flex flex-col gap-2">
               <p className="text-[#fbf3e7] text-sm leading-relaxed">
-                Your order #{orderId} is being prepared — please collect it at the counter in your name.
+                Your order #{displayNumber} is being prepared — please collect it at the counter in your name.
               </p>
               <p className="text-[#a89b8c] text-xs leading-relaxed">
                 Thank you for choosing Dine Devine!

@@ -1,13 +1,26 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { Order, OrderType, PaymentStatus } from "@/types/order";
+import { formatOrderNumberDisplay, type Order, type OrderType, type PaymentStatus, type UpdateOrderPayload } from "@/types/order";
+import { matchesOrderSearch } from "@/lib/order-filters";
+import { formatISTDateShort, formatOrderTimestampIST, getTodayIST } from "@/lib/date-utils";
+import { EditOrderModal } from "@/components/dashboard/edit-order-modal";
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   CheckCircle2,
   Search,
@@ -26,29 +39,56 @@ import {
   AlertTriangle,
   LayoutGrid,
   MessageSquare,
+  Pencil,
+  RotateCcw,
+  History,
 } from "lucide-react";
 
 interface CompletedOrdersViewProps {
   orders: Order[];
   onResync: (orderId: string) => Promise<void>;
+  onEditOrder: (
+    orderId: string,
+    payload: UpdateOrderPayload
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onReopenOrder: (
+    orderId: string,
+    targetStatus?: "New" | "Accepted" | "Preparing" | "Ready" | "Out for Delivery"
+  ) => Promise<{ ok: boolean; error?: string }>;
   initialTypeFilter?: "all" | OrderType;
   dateFilter: string;
   onDateFilterChange: (date: string) => void;
+  todayIST?: string;
 }
 
 export function CompletedOrdersView({
   orders,
   onResync,
+  onEditOrder,
+  onReopenOrder,
   initialTypeFilter = "all",
   dateFilter,
   onDateFilterChange,
+  todayIST,
 }: CompletedOrdersViewProps) {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | OrderType>(initialTypeFilter);
   const [paymentFilter, setPaymentFilter] = useState<"all" | PaymentStatus>("all");
   const [sortDir, setSortDir] = useState<"newest" | "oldest">("newest");
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [reopenTarget, setReopenTarget] = useState<Order | null>(null);
+  const [reopening, setReopening] = useState(false);
   const [resyncingId, setResyncingId] = useState<string | null>(null);
+
+  const resolvedToday = todayIST || getTodayIST();
+  const isTodaySelected = dateFilter === resolvedToday;
+  const isAllDates = dateFilter === "";
+  const activeScopeLabel = isAllDates
+    ? "All Dates"
+    : isTodaySelected
+      ? `Today · ${formatISTDateShort(resolvedToday)}`
+      : formatISTDateShort(dateFilter);
 
   const completedAll = useMemo(
     () =>
@@ -71,7 +111,6 @@ export function CompletedOrdersView({
   }, [completedAll]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     const list = completedAll.filter((o) => {
       if (typeFilter !== "all" && o.orderType !== typeFilter) return false;
       if (paymentFilter !== "all" && o.paymentStatus !== paymentFilter) return false;
@@ -79,15 +118,7 @@ export function CompletedOrdersView({
         const d = o.completedDate || o.orderDate;
         if (d !== dateFilter) return false;
       }
-      if (q) {
-        const match =
-          o.dailyOrderNumber.toLowerCase().includes(q) ||
-          o.orderNumber.toLowerCase().includes(q) ||
-          o.customerName.toLowerCase().includes(q) ||
-          o.phoneNumber.toLowerCase().includes(q);
-        if (!match) return false;
-      }
-      return true;
+      return matchesOrderSearch(o, search);
     });
 
     return list.sort((a, b) => {
@@ -112,6 +143,22 @@ export function CompletedOrdersView({
     }
   };
 
+  const handleConfirmReopen = async () => {
+    if (!reopenTarget || reopening) return;
+    setReopening(true);
+    try {
+      const res = await onReopenOrder(reopenTarget.id, "Preparing");
+      if (res.ok) {
+        if (selectedOrder?.id === reopenTarget.id) {
+          setSelectedOrder(null);
+        }
+        setReopenTarget(null);
+      }
+    } finally {
+      setReopening(false);
+    }
+  };
+
   const TYPE_PILLS: Array<{
     key: "all" | OrderType;
     label: string;
@@ -131,7 +178,7 @@ export function CompletedOrdersView({
         <div className="rounded-xl bg-charcoal-light border border-emerald-500/25 p-4 sm:p-5 flex items-center justify-between">
           <div>
             <span className="text-xs font-semibold uppercase tracking-wider text-cream-muted block">
-              Total Completed Orders
+              Total Completed Orders ({activeScopeLabel})
             </span>
             <span className="text-3xl font-extrabold text-emerald-400 mt-1 block tabular-nums">
               {filtered.length}
@@ -145,7 +192,7 @@ export function CompletedOrdersView({
         <div className="rounded-xl bg-charcoal-light border border-gold/25 p-4 sm:p-5 flex items-center justify-between">
           <div>
             <span className="text-xs font-semibold uppercase tracking-wider text-cream-muted block">
-              Total Completed Revenue
+              Total Completed Revenue ({activeScopeLabel})
             </span>
             <span className="text-3xl font-extrabold text-gold mt-1 flex items-center tabular-nums">
               <IndianRupee className="w-6 h-6 mr-0.5" />
@@ -190,7 +237,7 @@ export function CompletedOrdersView({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by Order # (001), Order ID (DLV-1), or Customer Name..."
+            placeholder="Search by Order # (TA-001, DI-001, DL-001), Order ID (DLV-1), or Customer Name..."
             className="w-full h-10 pl-9 pr-3 rounded-xl bg-charcoal-light border border-cream/10 text-sm text-cream placeholder:text-cream-muted/60 focus:outline-none focus:border-gold"
           />
         </div>
@@ -211,6 +258,18 @@ export function CompletedOrdersView({
             <option value="Refunded">Refunded</option>
           </select>
 
+          <button
+            type="button"
+            onClick={() => onDateFilterChange(resolvedToday)}
+            className={`h-10 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+              isTodaySelected
+                ? "bg-gold/15 border-gold/40 text-gold"
+                : "bg-charcoal-light border-cream/10 text-cream-muted hover:text-cream"
+            }`}
+          >
+            Today
+          </button>
+
           <input
             type="date"
             aria-label="Filter completed orders by date"
@@ -218,15 +277,18 @@ export function CompletedOrdersView({
             onChange={(e) => onDateFilterChange(e.target.value)}
             className="h-10 rounded-xl bg-charcoal-light border border-cream/10 px-3 text-xs font-semibold text-cream focus:outline-none focus:border-gold"
           />
-          {dateFilter && (
-            <button
-              type="button"
-              onClick={() => onDateFilterChange("")}
-              className="h-10 px-2.5 rounded-xl bg-charcoal-light border border-cream/10 text-xs text-cream-muted hover:text-cream cursor-pointer"
-            >
-              Clear
-            </button>
-          )}
+
+          <button
+            type="button"
+            onClick={() => onDateFilterChange("")}
+            className={`h-10 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+              isAllDates
+                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"
+                : "bg-charcoal-light border-cream/10 text-cream-muted hover:text-cream"
+            }`}
+          >
+            All Dates
+          </button>
 
           <button
             type="button"
@@ -259,11 +321,9 @@ export function CompletedOrdersView({
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-2xl font-extrabold text-cream">
-                        {order.dailyOrderNumber.startsWith("QRT-")
-                          ? order.dailyOrderNumber
-                          : `#${order.dailyOrderNumber}`}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-2xl font-extrabold tracking-tight leading-none text-cream whitespace-nowrap">
+                        {formatOrderNumberDisplay(order)}
                       </span>
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                         Completed
@@ -329,12 +389,17 @@ export function CompletedOrdersView({
                 <div className="border-t border-cream/10 pt-2.5 flex-1">
                   <ul className="space-y-1">
                     {order.items.map((item, idx) => (
-                      <li key={item.id ?? idx} className="flex items-center justify-between text-xs">
-                        <span className="text-cream/90 truncate">
+                      <li key={item.id ?? idx} className="flex items-start justify-between text-xs gap-2">
+                        <span className="text-cream/90 min-w-0">
                           <span className="font-bold text-gold mr-1.5">{item.quantity}x</span>
-                          {item.name}
+                          <span>{item.name}</span>
+                          {item.customizations && (
+                            <span className="block text-[11px] text-cream-muted pl-5">
+                              {item.customizations}
+                            </span>
+                          )}
                         </span>
-                        <span className="text-cream-muted font-mono ml-2">₹{item.subtotal}</span>
+                        <span className="text-cream-muted font-mono ml-2 shrink-0">₹{item.subtotal}</span>
                       </li>
                     ))}
                   </ul>
@@ -342,21 +407,28 @@ export function CompletedOrdersView({
 
                 {/* Timestamps */}
                 <div className="border-t border-cream/10 pt-2.5 text-[11px] text-cream-muted space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1 shrink-0">
                       <Clock className="w-3 h-3" /> Ordered:
                     </span>
-                    <span className="font-mono text-cream/80">
-                      {order.orderDate} {order.orderTime}
+                    <span className="text-cream/85 text-right">
+                      {formatOrderTimestampIST({
+                        iso: order.createdAt,
+                        date: order.orderDate,
+                        time: order.orderTime,
+                      })}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1 text-emerald-400">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1 text-emerald-400 shrink-0">
                       <CheckCircle2 className="w-3 h-3" /> Completed:
                     </span>
-                    <span className="font-mono text-emerald-400">
-                      {order.completedDate || order.orderDate}{" "}
-                      {order.completedTime || ""}
+                    <span className="text-emerald-400 text-right font-medium">
+                      {formatOrderTimestampIST({
+                        iso: order.completedAt,
+                        date: order.completedDate,
+                        time: order.completedTime,
+                      })}
                     </span>
                   </div>
                 </div>
@@ -379,7 +451,7 @@ export function CompletedOrdersView({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
                     {order.sheetsSyncStatus !== "synced" && (
                       <button
                         type="button"
@@ -397,6 +469,14 @@ export function CompletedOrdersView({
                     )}
                     <button
                       type="button"
+                      onClick={() => setEditingOrder(order)}
+                      className="h-8 px-2.5 rounded-lg bg-charcoal-lighter hover:bg-cream/15 text-cream text-xs font-semibold inline-flex items-center gap-1 cursor-pointer border border-cream/10"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-gold" />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setSelectedOrder(order)}
                       className="h-8 px-3 rounded-lg bg-charcoal-lighter hover:bg-cream/15 text-cream text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer border border-cream/10"
                     >
@@ -405,6 +485,16 @@ export function CompletedOrdersView({
                     </button>
                   </div>
                 </div>
+
+                {/* Reopen Order Action */}
+                <button
+                  type="button"
+                  onClick={() => setReopenTarget(order)}
+                  className="w-full h-8 rounded-lg bg-charcoal hover:bg-amber-500/10 text-cream-muted hover:text-amber-300 border border-cream/10 hover:border-amber-500/30 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reopen Order
+                </button>
               </div>
             );
           })}
@@ -431,7 +521,7 @@ export function CompletedOrdersView({
                   <span>
                     {selectedOrder.dailyOrderNumber.startsWith("QRT-")
                       ? selectedOrder.dailyOrderNumber
-                      : `Order #${selectedOrder.dailyOrderNumber}`}{" "}
+                      : `Order ${formatOrderNumberDisplay(selectedOrder)}`}{" "}
                     <span className="text-xs font-mono text-cream-muted ml-1">
                       ({selectedOrder.orderNumber})
                     </span>
@@ -475,17 +565,24 @@ export function CompletedOrdersView({
                       </span>
                     </div>
                   )}
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-4">
                     <span className="text-cream-muted">Ordered At</span>
-                    <span className="font-mono">
-                      {selectedOrder.orderDate} {selectedOrder.orderTime}
+                    <span className="text-right">
+                      {formatOrderTimestampIST({
+                        iso: selectedOrder.createdAt,
+                        date: selectedOrder.orderDate,
+                        time: selectedOrder.orderTime,
+                      })}
                     </span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-4">
                     <span className="text-cream-muted">Completed At</span>
-                    <span className="font-mono text-emerald-400">
-                      {selectedOrder.completedDate || selectedOrder.orderDate}{" "}
-                      {selectedOrder.completedTime}
+                    <span className="text-emerald-400 text-right font-medium">
+                      {formatOrderTimestampIST({
+                        iso: selectedOrder.completedAt,
+                        date: selectedOrder.completedDate,
+                        time: selectedOrder.completedTime,
+                      })}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -512,12 +609,17 @@ export function CompletedOrdersView({
                   </h4>
                   <ul className="space-y-2 text-xs">
                     {selectedOrder.items.map((item, idx) => (
-                      <li key={item.id ?? idx} className="flex justify-between">
+                      <li key={item.id ?? idx} className="flex justify-between gap-2">
                         <span>
                           {item.quantity} &times; {item.name}{" "}
                           <span className="text-cream-muted">(@ ₹{item.price})</span>
+                          {item.customizations && (
+                            <span className="block text-[11px] text-cream-muted">
+                              Add-ons / Notes: {item.customizations}
+                            </span>
+                          )}
                         </span>
-                        <span className="font-mono font-semibold">₹{item.subtotal}</span>
+                        <span className="font-mono font-semibold shrink-0">₹{item.subtotal}</span>
                       </li>
                     ))}
                   </ul>
@@ -550,11 +652,124 @@ export function CompletedOrdersView({
                     </div>
                   </div>
                 </div>
+
+                {/* Completion & Edit History */}
+                {(selectedOrder.firstCompletedAt ||
+                  (selectedOrder.completionHistory && selectedOrder.completionHistory.length > 0)) && (
+                  <div className="rounded-xl bg-charcoal p-3.5 border border-cream/10 space-y-2 text-xs">
+                    <h4 className="font-bold uppercase tracking-wider text-cream-muted flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-gold" />
+                      Completion &amp; Edit History
+                    </h4>
+                    {selectedOrder.firstCompletedAt && (
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-cream-muted">Original Completion</span>
+                        <span className="font-mono text-cream/90">
+                          {formatOrderTimestampIST({ iso: selectedOrder.firstCompletedAt })}
+                        </span>
+                      </div>
+                    )}
+                    {selectedOrder.completionHistory && selectedOrder.completionHistory.length > 0 && (
+                      <ul className="space-y-1.5 pt-1 border-t border-cream/5">
+                        {selectedOrder.completionHistory.map((h) => (
+                          <li key={h.id} className="flex items-start justify-between gap-2 text-[11px]">
+                            <span className="text-cream/85">
+                              <span className="capitalize font-semibold text-gold">{h.eventType}</span>
+                              {h.notes ? ` — ${h.notes}` : ""}
+                            </span>
+                            <span className="text-cream-muted whitespace-nowrap">
+                              {formatOrderTimestampIST({
+                                iso: h.eventAt,
+                                date: h.eventDate,
+                                time: h.eventTime,
+                              })}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedOrder;
+                      setSelectedOrder(null);
+                      setEditingOrder(target);
+                    }}
+                    className="h-9 px-3.5 rounded-lg bg-charcoal hover:bg-cream/10 border border-cream/15 text-xs font-semibold text-cream inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-gold" />
+                    Edit Order
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReopenTarget(selectedOrder)}
+                    className="h-9 px-3.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-xs font-semibold text-amber-300 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reopen Order
+                  </button>
+                </div>
               </div>
             </>
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Edit Order Modal */}
+      <EditOrderModal
+        order={editingOrder}
+        open={!!editingOrder}
+        onClose={() => setEditingOrder(null)}
+        onSave={onEditOrder}
+      />
+
+      {/* Reopen Order Confirmation Dialog */}
+      <AlertDialog
+        open={!!reopenTarget}
+        onOpenChange={(open) => !open && !reopening && setReopenTarget(null)}
+      >
+        <AlertDialogContent className="bg-charcoal-light border-cream/15 text-cream">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-cream">
+              Reopen Order {reopenTarget ? formatOrderNumberDisplay(reopenTarget) : ""}?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-cream-muted text-xs leading-relaxed">
+              Are you sure you want to reopen this completed order? It will move back to the{" "}
+              <strong className="text-cream">
+                {reopenTarget?.orderType === "dine_in"
+                  ? "Dine In"
+                  : reopenTarget?.orderType === "take_away"
+                    ? "Take Away"
+                    : "Delivery"}
+              </strong>{" "}
+              active module while preserving its original order number ({reopenTarget?.orderNumber}),
+              creation timestamp, and completion history.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={reopening}
+              className="bg-charcoal border-cream/15 text-cream hover:bg-cream/10 cursor-pointer"
+            >
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={reopening}
+              onClick={(e) => {
+                e.preventDefault();
+                handleConfirmReopen();
+              }}
+              className="bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+            >
+              {reopening ? "Reopening..." : "Reopen Order"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

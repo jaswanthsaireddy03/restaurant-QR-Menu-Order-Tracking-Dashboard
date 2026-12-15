@@ -380,8 +380,10 @@ function buildItemRows(order: OrderRecord, headers: string[]): (string | number)
           return order.table_number;
         case "delivery address":
           return fullAddress;
-        case "item name":
-          return item.item_name;
+    case "item name":
+          return item.customizations
+            ? `${item.item_name} (${item.customizations})`
+            : item.item_name;
         case "item quantity":
           return item.quantity;
         case "item price":
@@ -518,19 +520,23 @@ async function updateRowsStatus(
         values: [[order.payment_status]],
       });
     }
-    if (completedDateIdx !== -1 && order.completed_date) {
+    if (completedDateIdx !== -1) {
       const col = colIndexToA1(completedDateIdx);
-      data.push({
-        range: `${quoteSheetName(tabTitle)}!${col}${rowNum}`,
-        values: [[order.completed_date]],
-      });
+      if (order.completed_date || order.order_status !== "Completed") {
+        data.push({
+          range: `${quoteSheetName(tabTitle)}!${col}${rowNum}`,
+          values: [[order.completed_date || ""]],
+        });
+      }
     }
-    if (completedTimeIdx !== -1 && order.completed_time) {
+    if (completedTimeIdx !== -1) {
       const col = colIndexToA1(completedTimeIdx);
-      data.push({
-        range: `${quoteSheetName(tabTitle)}!${col}${rowNum}`,
-        values: [[order.completed_time]],
-      });
+      if (order.completed_time || order.order_status !== "Completed") {
+        data.push({
+          range: `${quoteSheetName(tabTitle)}!${col}${rowNum}`,
+          values: [[order.completed_time || ""]],
+        });
+      }
     }
   }
 
